@@ -312,3 +312,46 @@ def test_invalid_stability_settings_raise(tmp_path, yaml_text):
     path.write_text(yaml_text, encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config(path)
+
+
+def test_voice_is_enabled_in_template_with_a_bundled_wav():
+    voice = load_config(DEFAULT_CONFIG_PATH).voice
+    assert voice.enabled is True
+    assert voice.repeat_interval_s == 30
+    assert voice.command == ("aplay", "-q")
+    assert Path(voice.file).is_file()
+
+
+def test_voice_is_disabled_by_default_in_code(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("web:\n  enabled: false\n", encoding="utf-8")
+    assert load_config(path).voice.enabled is False
+
+
+def test_voice_file_is_found_next_to_the_config_first(tmp_path):
+    (tmp_path / "my.wav").write_bytes(b"RIFF")
+    path = tmp_path / "config.yaml"
+    path.write_text("voice:\n  enabled: true\n  file: my.wav\n", encoding="utf-8")
+    assert load_config(path).voice.file == str(tmp_path / "my.wav")
+
+
+def test_voice_file_falls_back_to_the_repository_assets(tmp_path):
+    path = tmp_path / "config.yaml"   # /etc に設定、音声は /opt のリポジトリ内、の構成を模す
+    path.write_text("voice:\n  enabled: true\n", encoding="utf-8")
+    assert Path(load_config(path).voice.file) == REPO_ROOT / "assets" / "voice" / "refill.wav"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "enabled: true\n  file: missing.wav",
+        "enabled: true\n  repeat_interval_s: 0",
+        "enabled: true\n  command: []",
+        "enabled: true\n  command: aplay",
+    ],
+)
+def test_invalid_voice_settings_raise(tmp_path, body):
+    path = tmp_path / "config.yaml"
+    path.write_text(f"voice:\n  {body}\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)

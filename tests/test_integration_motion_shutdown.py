@@ -254,3 +254,97 @@ def test_wobbling_score_near_threshold_does_not_flip_the_output(color_app):
     status = app.frame_buffer.get_status()
     assert status["score_min_60s"] == 0.08 and status["score_max_60s"] == 0.12
     assert abs(status["release_threshold"] - 0.06) < 1e-9
+
+
+# --- 音声メッセージ ---
+
+import wave  # noqa: E402
+
+from capper_monitor.notify.voice import VoiceNotifier  # noqa: E402
+
+
+def make_voice_app(tmp_path, reset_pin_active=False):
+    wav = tmp_path / "refill.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\0\0" * 80)
+    yaml_text = COLOR_YAML.replace(
+        "web:\n  enabled: true",
+        f"voice:\n  enabled: true\n  file: {wav}\n  repeat_interval_s: 30\nweb:\n  enabled: true",
+    )
+    app, path = make_app(tmp_path, yaml_text)
+    calls = []
+
+    class FakeProc:
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+    app.voice = VoiceNotifier(str(wav), ["aplay", "-q"], 30.0, popen=lambda argv, **kw: calls.append(argv) or FakeProc())
+    return app, calls
+
+
+def red_tape_frame():
+    frame = make_frame(color=(200, 200, 200))
+    cv2.rectangle(frame, (50, 100), (150, 115), (20, 20, 215), -1)
+    return frame
+
+
+def test_voice_plays_once_when_red_appears_and_gpio_output_is_unchanged(tmp_path):
+    app, calls = make_voice_app(tmp_path)
+    try:
+        app._handle_command("set_roi", make_frame(), x=0.2, y=0.3, w=0.6, h=0.5)
+        app._handle_command("pick_color", red_tape_frame(), x=0.3, y=0.52, w=0.4, h=0.04)
+        app._process_frame(make_frame(color=(200, 200, 200)))
+        assert calls == [] and app.gpio.alarm_output.is_on is False
+        app._process_frame(red_tape_frame())
+        assert len(calls) == 1
+        assert app.gpio.alarm_output.is_on is True  # PLCへの出力は従来どおり
+        app._process_frame(red_tape_frame())
+        assert len(calls) == 1  # 30秒たつまでは繰り返さない
+    finally:
+        app.gpio.close()
+
+
+def test_reset_button_silences_the_voice_while_red_stays_visible(tmp_path):
+    app, calls = make_voice_app(tmp_path)
+    try:
+        app._handle_command("set_roi", make_frame(), x=0.2, y=0.3, w=0.6, h=0.5)
+        app._handle_command("pick_color", red_tape_frame(), x=0.3, y=0.52, w=0.4, h=0.04)
+        app._process_frame(red_tape_frame())
+        assert len(calls) == 1
+        pin = app.gpio.reset_button._button.pin
+        pin.drive_low()   # 物理リセットボタンを押す（内部プルアップ→GND）
+        app._process_frame(red_tape_frame())
+        pin.drive_high()  # 離す
+        app.voice._next_play_at = None  # 30秒待つ代わりに、次の再生時刻を過ぎた扱いにする
+        for _ in range(3):
+            app._process_frame(red_tape_frame())
+        assert len(calls) == 1
+        assert app.voice.muted is True
+        for _ in range(6):  # 赤が消える（スコアのならしの分だけ数フレームかかる）→ 解除
+            app._process_frame(make_frame(color=(200, 200, 200)))
+        assert app.voice.muted is False
+    finally:
+        app.gpio.close()
+
+
+def test_voice_test_command_and_status(tmp_path):
+    app, calls = make_voice_app(tmp_path)
+    try:
+        result = app._handle_command("voice_test", make_frame())
+        assert "音声を再生しました" in result["message"]
+        assert len(calls) == 1
+        app._publish(make_frame(), "test")
+        status = app.frame_buffer.get_status()
+        assert status["voice_enabled"] is True and status["voice_muted"] is False
+    finally:
+        app.gpio.close()
+
+
+def test_voice_test_is_refused_when_voice_is_disabled(app):
+    with pytest.raises(CalibrationError):
+        app._handle_command("voice_test", make_frame())

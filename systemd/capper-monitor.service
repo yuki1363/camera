@@ -16,7 +16,7 @@ WorkingDirectory=/opt/capper-monitor
 Restart=on-failure
 RestartSec=5
 WatchdogSec=30
-SupplementaryGroups=gpio video
+SupplementaryGroups=gpio video audio
 
 [Install]
 WantedBy=multi-user.target

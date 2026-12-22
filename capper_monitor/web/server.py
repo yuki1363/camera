@@ -105,6 +105,10 @@ def create_app(frame_buffer: FrameBuffer, web_config: WebConfig, commands=None) 
             return jsonify(ok=False, error="範囲の指定が不正です"), 400
         return run_command("pick_color", **values)
 
+    @app.route("/api/voice_test", methods=["POST"])
+    def api_voice_test():
+        return run_command("voice_test")
+
     @app.route("/api/toggle_mask", methods=["POST"])
     def api_toggle_mask():
         return run_command("toggle_mask")

@@ -379,6 +379,29 @@ class WebConfig:
 
 
 @dataclass(frozen=True)
+class VoiceConfig:
+    """キャップ減少を音声で知らせる設定。"""
+
+    enabled: bool = False
+    file: str = "assets/voice/refill.wav"
+    repeat_interval_s: float = 30.0
+    command: tuple = ("aplay", "-q")
+
+    def validate(self) -> None:
+        if not self.enabled:
+            return
+        if self.repeat_interval_s <= 0:
+            raise ConfigError("voice.repeat_interval_s は正の値である必要があります")
+        if not self.command or not all(isinstance(part, str) and part for part in self.command):
+            raise ConfigError("voice.command は再生コマンドと引数の文字列のリストで指定してください")
+        if not Path(self.file).is_file():
+            raise ConfigError(
+                f"voice.file の音声ファイルが見つかりません: {self.file}"
+                "（assets/voice/refill.wav を置くか、voice.enabled: false にしてください）"
+            )
+
+
+@dataclass(frozen=True)
 class LoggingConfig:
     level: str = "INFO"
     console: bool = True
@@ -399,6 +422,7 @@ class AppConfig:
     app: AppRuntimeConfig = field(default_factory=AppRuntimeConfig)
     web: WebConfig = field(default_factory=WebConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
+    voice: VoiceConfig = field(default_factory=VoiceConfig)
 
     def validate(self) -> None:
         self.camera.validate()
@@ -407,6 +431,7 @@ class AppConfig:
         self.app.validate()
         self.web.validate()
         self.logging.validate()
+        self.voice.validate()
 
 
 def _roi_from_dict(d: dict, path: str) -> RoiConfig:
@@ -424,6 +449,19 @@ def _resolve_path(value: str, base_dir: Path) -> str:
     candidate = Path(value)
     if candidate.is_absolute():
         return str(candidate)
+    return str((base_dir / candidate).resolve())
+
+
+def _resolve_voice_file(value: str, base_dir: Path) -> str:
+    """音声ファイルは、設定ファイルのある場所 → リポジトリのルートの順に探す。
+    設定ファイルを /etc に置き、音声は /opt/capper-monitor/assets に置く構成でも動かすため。"""
+    candidate = Path(value)
+    if candidate.is_absolute():
+        return str(candidate)
+    for root in (base_dir, Path(__file__).resolve().parent.parent):
+        found = (root / candidate).resolve()
+        if found.is_file():
+            return str(found)
     return str((base_dir / candidate).resolve())
 
 
@@ -628,6 +666,17 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
         backup_count=int(logging_raw.get("backup_count", 3)),
     )
 
+    voice_raw = _as_dict(raw.get("voice", {}), "voice")
+    command = voice_raw.get("command", ["aplay", "-q"])
+    if not isinstance(command, (list, tuple)):
+        raise ConfigError("voice.command はリストで指定してください（例: [\"aplay\", \"-q\"]）")
+    voice = VoiceConfig(
+        enabled=bool(voice_raw.get("enabled", False)),
+        file=_resolve_voice_file(voice_raw.get("file", "assets/voice/refill.wav"), base_dir),
+        repeat_interval_s=float(voice_raw.get("repeat_interval_s", 30.0)),
+        command=tuple(command),
+    )
+
     return AppConfig(
         camera=camera,
         detection=detection,
@@ -635,4 +684,5 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
         app=app_runtime,
         web=web,
         logging=logging_cfg,
+        voice=voice,
     )

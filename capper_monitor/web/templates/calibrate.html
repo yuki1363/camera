@@ -97,6 +97,12 @@
       <button id="btn-save" class="save">保存</button>
     </div>
 
+    <div class="step" id="step-voice" hidden>
+      <p>音声メッセージ（キャップ減少中に「キャップを補充してください」と繰り返し鳴る。リセットボタンで、その減少が終わるまで止まる）</p>
+      <button id="btn-voice-test">音声のテスト再生（スピーカーと音量の確認）</button>
+      <div class="info" id="voice-info" style="margin:8px 0"></div>
+    </div>
+
     {% if shutdown_enabled %}
     <div class="danger">
       <p>ラズパイの電源を切る前に押す（SDカードを壊さないため）。押すと監視とPLCへの出力が止まります。</p>
@@ -120,7 +126,7 @@ const img = document.getElementById('stream');
 const canvas = document.getElementById('overlay');
 const ctx = canvas.getContext('2d');
 const thresholdInput = document.getElementById('threshold');
-const buttons = ['btn-roi', 'btn-baseline', 'btn-alignment', 'btn-threshold', 'btn-save', 'btn-motion-roi', 'btn-motion-ratio', 'btn-motion-auto', 'btn-pick-color', 'btn-toggle-mask']
+const buttons = ['btn-roi', 'btn-baseline', 'btn-alignment', 'btn-threshold', 'btn-save', 'btn-motion-roi', 'btn-motion-ratio', 'btn-motion-auto', 'btn-pick-color', 'btn-toggle-mask', 'btn-voice-test']
   .map(id => document.getElementById(id));
 
 let drag = null;
@@ -236,6 +242,7 @@ document.getElementById('btn-pick-color').addEventListener('click', async () => 
     draw();
   }
 });
+document.getElementById('btn-voice-test').addEventListener('click', () => post('/api/voice_test'));
 document.getElementById('btn-toggle-mask').addEventListener('click', () => post('/api/toggle_mask'));
 document.getElementById('btn-motion-auto').addEventListener('click', async () => {
   if (await post('/api/motion_auto')) {
@@ -311,6 +318,11 @@ async function pollStatus() {
     if (s.reason) lines.push('状況: ' + esc(REASON_LABELS[s.reason] || s.reason));
     document.getElementById('info').innerHTML = lines.join('<br>');
 
+    document.getElementById('step-voice').hidden = !s.voice_enabled;
+    if (s.voice_enabled) {
+      document.getElementById('voice-info').textContent =
+        s.voice_error ? '音声のエラー: ' + s.voice_error : (s.voice_muted ? '状態: リセットで停止中（この減少が終わるまで鳴りません）' : '状態: 有効');
+    }
     if (s.configured_strategy === 'color_mask' && s.color_hsv) {
       const m = s.roi_hsv ? 'ROI内の色の中央値: 色相 <b>' + s.roi_hsv[0] + '</b> / 彩度 <b>' + s.roi_hsv[1] + '</b> / 明度 <b>' + s.roi_hsv[2] + '</b><br>' : '';
       document.getElementById('color-info').innerHTML = m +

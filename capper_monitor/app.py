@@ -29,6 +29,7 @@ from capper_monitor.detection.roi import RoiFractional
 from capper_monitor.detection.score_filter import ScoreFilter
 from capper_monitor.io.gpio import GpioResources, create_gpio_resources
 from capper_monitor.logging_setup import log_event
+from capper_monitor.notify.voice import VoiceNotifier
 from capper_monitor.runtime import SingletonLock, WatchdogNotifier
 from capper_monitor.state_machine import AlarmStateMachine, DetectionDebouncer
 from capper_monitor.web.frame_buffer import FrameBuffer
@@ -102,6 +103,10 @@ class App:
         self._last_motion: MotionResult = _NO_MOTION
         self._motion_history: deque = deque()
         self._show_mask = False
+        v = config.voice
+        self.voice: Optional[VoiceNotifier] = (
+            VoiceNotifier(v.file, v.command, v.repeat_interval_s) if v.enabled else None
+        )
         sf = config.detection.score_filter
         self.score_filter = ScoreFilter(sf.window_frames, sf.release_ratio)
         self._last_raw_score: Optional[float] = None
@@ -202,6 +207,7 @@ class App:
             now=now,
         )
         self.gpio.alarm_output.set(result.output_on)
+        self._update_voice(reset_requested, now)
 
         if result.transitioned:
             self._last_reason = result.reason
@@ -217,6 +223,10 @@ class App:
 
         self._publish(frame, self._last_reason)
 
+    def _update_voice(self, reset_requested: bool, now: float) -> None:
+        if self.voice is not None:
+            self.voice.update(self.state_machine.state.value, reset_requested, now)
+
     def _apply_reset_only(self, reset_requested: bool, now: float) -> None:
         """検知結果を信用できないフレーム（位置ズレ・検知エラー）でも、リセットだけは
         常に独立して効かせる。デバウンサには触れずNORMALへ即座に強制する。"""
@@ -224,6 +234,7 @@ class App:
             return
         result = self.state_machine.force_normal(reason="reset")
         self.gpio.alarm_output.set(result.output_on)
+        self._update_voice(True, now)
         if result.transitioned:
             self._last_reason = result.reason
             log_event(
@@ -293,6 +304,9 @@ class App:
             alignment_correlation=self._last_correlation,
             calibration_enabled=self._calibration_enabled,
             shutdown_enabled=self._shutdown_enabled,
+            voice_enabled=self.voice is not None,
+            voice_muted=self.voice.muted if self.voice is not None else False,
+            voice_error=self.voice.last_error if self.voice is not None else None,
             roi={"x": cfg.roi.x, "y": cfg.roi.y, "w": cfg.roi.w, "h": cfg.roi.h},
             color_hsv=list(self.detector.hsv_range[0]) + list(self.detector.hsv_range[1])
             if isinstance(self.detector, ColorMaskDetector)
@@ -333,6 +347,7 @@ class App:
             "auto_motion_ratio": self._cmd_auto_motion_ratio,
             "pick_color": self._cmd_pick_color,
             "toggle_mask": self._cmd_toggle_mask,
+            "voice_test": self._cmd_voice_test,
             "capture_baseline": self._cmd_capture_baseline,
             "capture_alignment": self._cmd_capture_alignment,
             "save": self._cmd_save,
@@ -373,6 +388,13 @@ class App:
         self.motion_detector.motion_ratio = value
         log_event(logger, logging.INFO, "calibration_motion_ratio_updated", value=f"{value:.4f}")
         return {"message": f"動きのしきい値を {value:.4f} にしました。「保存」で確定してください。"}
+
+    def _cmd_voice_test(self, frame: np.ndarray) -> dict:
+        if self.voice is None:
+            raise CalibrationError("音声が無効です（voice.enabled: false）")
+        if not self.voice.play(time.monotonic()):
+            raise CalibrationError(self.voice.last_error or "前の音声を再生中です。終わってからもう一度押してください。")
+        return {"message": "音声を再生しました。聞こえない場合は、スピーカーの接続と音量を確認してください。"}
 
     def _cmd_toggle_mask(self, frame: np.ndarray) -> dict:
         if not isinstance(self.detector, ColorMaskDetector):
@@ -565,6 +587,8 @@ class App:
 
     def _shutdown(self) -> None:
         try:
+            if self.voice is not None:
+                self.voice.close()
             self.gpio.alarm_output.set(False)
             if self.gpio.fault_output is not None:
                 self.gpio.fault_output.set(False)

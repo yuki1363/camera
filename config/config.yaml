@@ -162,6 +162,18 @@ app:
     max_backoff_ms: 5000
     fault_after_failures: 20   # 連続失敗がこの回数を超えたらCRITICALログ＋fault_output ON
 
+# キャップ減少を音声で知らせる（パトライトの代わり。PLCへの出力も従来どおり行う）。
+# 減少中は repeat_interval_s ごとに繰り返し、リセット（物理ボタン／PLC信号）で、その減少が終わるまで止まる。
+voice:
+  enabled: true
+  # 音声ファイル。設定ファイルのある場所、なければ /opt/capper-monitor 内から探す。
+  # 別の声に替えるときは、16bit・モノラルのWAVをここに置く（scripts/make_voice.py でも作れる）。
+  file: assets/voice/refill.wav
+  repeat_interval_s: 30
+  # 再生コマンド。出力先を選ぶときは `aplay -l` でカード番号を調べて、例のように -D を足す。
+  #   command: ["aplay", "-q", "-D", "plughw:1,0"]
+  command: ["aplay", "-q"]
+
 web:
   enabled: false     # スマホ監視ページを使う場合のみ true にする
   host: 0.0.0.0

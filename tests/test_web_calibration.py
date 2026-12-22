@@ -149,3 +149,11 @@ def test_pick_color_and_mask_toggle_are_forwarded():
         ("pick_color", {"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4}),
         ("toggle_mask", {}),
     ]
+
+
+def test_voice_test_is_forwarded_and_blocked_without_calibration():
+    commands = StubCommands()
+    assert make_client_with(commands).post("/api/voice_test").status_code == 200
+    assert commands.calls == [("voice_test", {})]
+    blocked = StubCommands()
+    assert make_client_with(blocked, calibration_enabled=False).post("/api/voice_test").status_code == 403
