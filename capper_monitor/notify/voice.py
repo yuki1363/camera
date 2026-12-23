@@ -1,43 +1,45 @@
 from __future__ import annotations
 
 import logging
-import subprocess
-from typing import Callable, Optional, Sequence
+import threading
+from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
-
-_ERROR_LOG_INTERVAL_S = 30.0
 
 _ACTIVE_STATES = ("steady", "blink")
 
 
 class VoiceNotifier:
-    """キャップ減少中に「キャップを補充してください」の音声を繰り返し再生する。
+    """キャップ減少中に、音声報知器（パトライト BSV-24N）へパルスを送って
+    「キャップを補充してください」を繰り返し鳴らす。
 
-    - 減少（steady/blink）になったら、すぐ1回鳴らし、その後 repeat_interval_s ごとに繰り返す
-    - 正常に戻ったら止める（再生中の音は最後まで鳴らす）
+    - 減少（steady/blink）になったら、すぐ1回パルスを送り、その後 repeat_interval_s ごとに繰り返す
+    - 正常に戻ったら止める（鳴っている最中の音は最後まで鳴る）
     - リセット（物理ボタン／PLC信号）が押されたら、その減少が終わるまで鳴らさない。
       赤がまだ見えていても鳴らず、いったん正常に戻ってから次に減少したとき、また鳴り始める
-    再生は外部コマンド（aplay等）を起動するだけで待たないので、検知ループを止めない。
-    再生の失敗（スピーカー未接続など）はログに出すだけで、検知は続ける。
+
+    報知器は「動作モードA」（パルスで1回再生、保持すると繰り返し、再生中は入力無効）で使う。
+    パルスの終了（出力OFF）は別スレッドのタイマーで行い、メインループが止まっても
+    信号がONのまま残って繰り返し再生にならないようにする。
     """
 
     def __init__(
         self,
-        file: str,
-        command: Sequence[str],
+        output,
         repeat_interval_s: float,
-        popen: Callable[..., "subprocess.Popen"] = subprocess.Popen,
+        pulse_s: float,
+        timer_factory: Callable[..., threading.Timer] = threading.Timer,
     ):
-        self._argv = [*command, file]
+        self._output = output
         self._repeat_interval_s = repeat_interval_s
-        self._popen = popen
-        self._proc: Optional["subprocess.Popen"] = None
+        self._pulse_s = pulse_s
+        self._timer_factory = timer_factory
+        self._lock = threading.Lock()
+        self._timer: Optional[threading.Timer] = None
+        self._pulsing = False
         self._muted = False
         self._was_active = False
         self._next_play_at: Optional[float] = None
-        self._last_error_log_at: Optional[float] = None
-        self.last_error: Optional[str] = None
 
     @property
     def muted(self) -> bool:
@@ -62,44 +64,41 @@ class VoiceNotifier:
             return
         if self._next_play_at is None or now >= self._next_play_at:
             self._next_play_at = now + self._repeat_interval_s
-            self.play(now)
+            self.play()
 
-    def play(self, now: float) -> bool:
-        """再生を始める。前の再生が終わっていなければ重ねずに見送る。"""
-        self._check_previous(now)
-        if self._proc is not None and self._proc.poll() is None:
-            return False
-        try:
-            self._proc = self._popen(
-                self._argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
-            )
-        except OSError as exc:
-            self._proc = None
-            self._report_error(f"音声を再生できません（{self._argv[0]}）: {exc}", now)
-            return False
-        return True
+    def play(self) -> bool:
+        """報知器へパルスを1回送る。前のパルスが終わっていなければ重ねずに見送る。"""
+        with self._lock:
+            if self._pulsing:
+                return False
+            try:
+                self._output.set(True)
+            except Exception:
+                logger.exception("音声報知器への信号出力に失敗しました")
+                return False
+            self._pulsing = True
+            self._timer = self._timer_factory(self._pulse_s, self._end_pulse)
+            self._timer.daemon = True
+            self._timer.start()
+            return True
 
-    def _check_previous(self, now: float) -> None:
-        """前回の再生が失敗で終わっていたら、原因をログに残す。"""
-        proc = self._proc
-        if proc is None or proc.poll() is None:
-            return
-        if not proc.returncode:
-            self.last_error = None  # 前回は正常に再生できた
-            return
-        detail = ""
-        try:
-            detail = (proc.stderr.read() or b"").decode("utf-8", "replace").strip() if proc.stderr else ""
-        except (OSError, ValueError):
-            pass
-        self._report_error(f"音声の再生に失敗しました（終了コード {proc.returncode}）: {detail}", now)
-
-    def _report_error(self, message: str, now: float) -> None:
-        self.last_error = message
-        if self._last_error_log_at is None or now - self._last_error_log_at >= _ERROR_LOG_INTERVAL_S:
-            self._last_error_log_at = now
-            logger.error(message)
+    def _end_pulse(self) -> None:
+        with self._lock:
+            try:
+                self._output.set(False)
+            except Exception:
+                logger.exception("音声報知器への信号出力のOFFに失敗しました")
+            self._pulsing = False
+            self._timer = None
 
     def close(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
+        """パルスを中断して、必ず出力をOFFにする。"""
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            self._pulsing = False
+            try:
+                self._output.set(False)
+            except Exception:
+                logger.exception("音声報知器への信号出力のOFFに失敗しました")

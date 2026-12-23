@@ -1,0 +1,85 @@
+"""音声報知器（パトライト BSV-24）のSDカードに入れるデータを作る（作り直したいときだけ使う）。
+
+  pip install pyopenjtalk          # 読み上げ（初回に辞書をダウンロードする）
+  # ffmpeg（libmp3lame入り）も必要
+  python scripts/make_bsv_sd.py                         # assets/bsv_sd/ を作り直す
+  python scripts/make_bsv_sd.py "文章" 出力フォルダ
+
+出力フォルダには次の2つができる。これをSDカード（SDV-2GP□、FAT16）のルートにコピーする。
+  001.MP3     CH1（ラズパイのパルス）で鳴る音声。MP3タグなし・64kbps固定・モノラル
+  MODE-A.TXT  動作モードA（ビット入力ノーマル再生）を指定する空ファイル
+
+取扱説明書の条件：MPEG-1 Layer III、32/64kbps、MP3タグ(ID3/APE/RIFF)を付けない、
+BSV-24□□は508KBまで（BSV-24□L□は4090KBまで）。
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import wave
+from pathlib import Path
+
+import numpy as np
+
+DEFAULT_TEXT = "キャップを補充してください"
+DEFAULT_OUT = Path(__file__).resolve().parents[1] / "assets" / "bsv_sd"
+LEADING_SILENCE_S = 0.2   # 再生の頭が欠けないための無音
+PEAK = 0.8                 # 音割れしないよう、最大音量の80%にそろえる
+SAMPLE_RATE = 44100        # MPEG-1 Layer III は 32/44.1/48kHz
+BITRATE = "64k"            # 取扱説明書の標準ビットレート
+MAX_BYTES = 508 * 1024     # BSV-24□□ のメモリ容量
+
+
+def synthesize(text: str):
+    import pyopenjtalk
+
+    samples, sample_rate = pyopenjtalk.tts(text)
+    samples = np.asarray(samples, dtype=np.float64)
+    samples = samples / (float(np.max(np.abs(samples))) or 1.0) * PEAK * 32767
+    silence = np.zeros(int(sample_rate * LEADING_SILENCE_S))
+    return np.concatenate([silence, samples]).astype("<i2"), int(sample_rate)
+
+
+def write_wav(path: Path, samples: np.ndarray, sample_rate: int) -> None:
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(samples.tobytes())
+
+
+def to_mp3(wav_path: Path, mp3_path: Path) -> None:
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error", "-i", str(wav_path),
+            "-ac", "1", "-ar", str(SAMPLE_RATE),
+            "-c:a", "libmp3lame", "-b:a", BITRATE, "-abr", "0",   # CBR
+            "-map_metadata", "-1",                                  # メタデータを付けない
+            "-id3v2_version", "0", "-write_id3v1", "0",             # ID3タグなし
+            "-write_xing", "0",                                     # Xing/Infoフレームなし
+            str(mp3_path),
+        ],
+        check=True,
+    )
+
+
+def main(argv) -> int:
+    text = argv[1] if len(argv) > 1 else DEFAULT_TEXT
+    out = Path(argv[2]) if len(argv) > 2 else DEFAULT_OUT
+    out.mkdir(parents=True, exist_ok=True)
+    samples, sample_rate = synthesize(text)
+    with tempfile.TemporaryDirectory() as tmp:
+        wav_path = Path(tmp) / "voice.wav"
+        write_wav(wav_path, samples, sample_rate)
+        to_mp3(wav_path, out / "001.MP3")
+    (out / "MODE-A.TXT").write_text("", encoding="ascii")
+    size = (out / "001.MP3").stat().st_size
+    print(f"{out}/001.MP3（{size / 1024:.1f}KB, {len(samples) / sample_rate:.1f}秒）と MODE-A.TXT を作りました: {text}")
+    if size > MAX_BYTES:
+        print("警告: 508KBを超えています。BSV-24□□ には書き込めません。", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

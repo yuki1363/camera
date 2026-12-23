@@ -314,44 +314,44 @@ def test_invalid_stability_settings_raise(tmp_path, yaml_text):
         load_config(path)
 
 
-def test_voice_is_enabled_in_template_with_a_bundled_wav():
-    voice = load_config(DEFAULT_CONFIG_PATH).voice
-    assert voice.enabled is True
-    assert voice.repeat_interval_s == 30
-    assert voice.command == ("aplay", "-q")
-    assert Path(voice.file).is_file()
+def test_voice_is_enabled_in_template_with_a_bsv_output_pin():
+    config = load_config(DEFAULT_CONFIG_PATH)
+    assert config.voice.enabled is True
+    assert (config.voice.repeat_interval_s, config.voice.pulse_ms) == (30, 300)
+    assert (config.gpio.voice_output.pin, config.gpio.voice_output.active_high) == (24, True)
 
 
 def test_voice_is_disabled_by_default_in_code(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text("web:\n  enabled: false\n", encoding="utf-8")
-    assert load_config(path).voice.enabled is False
+    config = load_config(path)
+    assert config.voice.enabled is False and config.gpio.voice_output is None
 
 
-def test_voice_file_is_found_next_to_the_config_first(tmp_path):
-    (tmp_path / "my.wav").write_bytes(b"RIFF")
+def test_voice_enabled_without_voice_output_raises(tmp_path):
     path = tmp_path / "config.yaml"
-    path.write_text("voice:\n  enabled: true\n  file: my.wav\n", encoding="utf-8")
-    assert load_config(path).voice.file == str(tmp_path / "my.wav")
-
-
-def test_voice_file_falls_back_to_the_repository_assets(tmp_path):
-    path = tmp_path / "config.yaml"   # /etc に設定、音声は /opt のリポジトリ内、の構成を模す
     path.write_text("voice:\n  enabled: true\n", encoding="utf-8")
-    assert Path(load_config(path).voice.file) == REPO_ROOT / "assets" / "voice" / "refill.wav"
+    with pytest.raises(ConfigError, match="voice_output"):
+        load_config(path)
+
+
+def test_voice_output_pin_must_not_collide_with_other_pins(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("gpio:\n  voice_output:\n    pin: 17\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="重複"):
+        load_config(path)
 
 
 @pytest.mark.parametrize(
     "body",
     [
-        "enabled: true\n  file: missing.wav",
         "enabled: true\n  repeat_interval_s: 0",
-        "enabled: true\n  command: []",
-        "enabled: true\n  command: aplay",
+        "enabled: true\n  pulse_ms: 99",
+        "enabled: true\n  pulse_ms: 1001",
     ],
 )
 def test_invalid_voice_settings_raise(tmp_path, body):
     path = tmp_path / "config.yaml"
-    path.write_text(f"voice:\n  {body}\n", encoding="utf-8")
+    path.write_text(f"gpio:\n  voice_output:\n    pin: 24\nvoice:\n  {body}\n", encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config(path)

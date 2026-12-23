@@ -98,8 +98,8 @@
     </div>
 
     <div class="step" id="step-voice" hidden>
-      <p>音声メッセージ（キャップ減少中に「キャップを補充してください」と繰り返し鳴る。リセットボタンで、その減少が終わるまで止まる）</p>
-      <button id="btn-voice-test">音声のテスト再生（スピーカーと音量の確認）</button>
+      <p>音声メッセージ（キャップ減少中に、報知器（BSV）が「キャップを補充してください」と繰り返し鳴る。リセットボタンで、その減少が終わるまで止まる）</p>
+      <button id="btn-voice-test">音声のテスト再生（報知器が鳴るか確認）</button>
       <div class="info" id="voice-info" style="margin:8px 0"></div>
     </div>
 
@@ -321,7 +321,7 @@ async function pollStatus() {
     document.getElementById('step-voice').hidden = !s.voice_enabled;
     if (s.voice_enabled) {
       document.getElementById('voice-info').textContent =
-        s.voice_error ? '音声のエラー: ' + s.voice_error : (s.voice_muted ? '状態: リセットで停止中（この減少が終わるまで鳴りません）' : '状態: 有効');
+        s.voice_muted ? '状態: リセットで停止中（この減少が終わるまで鳴りません）' : '状態: 有効';
     }
     if (s.configured_strategy === 'color_mask' && s.color_hsv) {
       const m = s.roi_hsv ? 'ROI内の色の中央値: 色相 <b>' + s.roi_hsv[0] + '</b> / 彩度 <b>' + s.roi_hsv[1] + '</b> / 明度 <b>' + s.roi_hsv[2] + '</b><br>' : '';

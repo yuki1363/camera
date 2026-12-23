@@ -139,3 +139,27 @@ def test_lgpio_factory_auto_uses_detected_chip(monkeypatch):
     factory = build_pin_factory("lgpio", "auto")
     factory.close()
     assert opened == [15]
+
+
+def test_voice_output_is_created_off_and_closed():
+    from gpiozero.pins.mock import MockFactory
+
+    factory = MockFactory()
+    config = GpioConfig(voice_output=GpioOutputConfig(pin=24))
+    resources = create_gpio_resources(config, pin_factory=factory)
+    try:
+        assert resources.voice_output.is_on is False
+        resources.voice_output.set(True)
+        assert factory.pin(24).state == 1
+    finally:
+        resources.close()
+
+
+def test_voice_output_is_optional():
+    from gpiozero.pins.mock import MockFactory
+
+    resources = create_gpio_resources(GpioConfig(), pin_factory=MockFactory())
+    try:
+        assert resources.voice_output is None
+    finally:
+        resources.close()

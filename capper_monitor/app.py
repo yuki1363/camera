@@ -105,7 +105,7 @@ class App:
         self._show_mask = False
         v = config.voice
         self.voice: Optional[VoiceNotifier] = (
-            VoiceNotifier(v.file, v.command, v.repeat_interval_s) if v.enabled else None
+            VoiceNotifier(self.gpio.voice_output, v.repeat_interval_s, v.pulse_ms / 1000.0) if v.enabled else None
         )
         sf = config.detection.score_filter
         self.score_filter = ScoreFilter(sf.window_frames, sf.release_ratio)
@@ -306,7 +306,6 @@ class App:
             shutdown_enabled=self._shutdown_enabled,
             voice_enabled=self.voice is not None,
             voice_muted=self.voice.muted if self.voice is not None else False,
-            voice_error=self.voice.last_error if self.voice is not None else None,
             roi={"x": cfg.roi.x, "y": cfg.roi.y, "w": cfg.roi.w, "h": cfg.roi.h},
             color_hsv=list(self.detector.hsv_range[0]) + list(self.detector.hsv_range[1])
             if isinstance(self.detector, ColorMaskDetector)
@@ -392,9 +391,11 @@ class App:
     def _cmd_voice_test(self, frame: np.ndarray) -> dict:
         if self.voice is None:
             raise CalibrationError("音声が無効です（voice.enabled: false）")
-        if not self.voice.play(time.monotonic()):
-            raise CalibrationError(self.voice.last_error or "前の音声を再生中です。終わってからもう一度押してください。")
-        return {"message": "音声を再生しました。聞こえない場合は、スピーカーの接続と音量を確認してください。"}
+        if not self.voice.play():
+            raise CalibrationError("前の信号を送信中です。少し待ってからもう一度押してください。")
+        return {
+            "message": "音声報知器（BSV）へ信号を送りました。鳴らない場合は、配線・電源・SDカード・音量を確認してください。"
+        }
 
     def _cmd_toggle_mask(self, frame: np.ndarray) -> dict:
         if not isinstance(self.detector, ColorMaskDetector):
@@ -448,6 +449,8 @@ class App:
     def _cmd_shutdown(self, frame: np.ndarray) -> dict:
         # 停止中にPLCへ「キャップ減少」を出しっぱなしにしないよう、先に出力をOFFにする
         self.gpio.alarm_output.set(False)
+        if self.voice is not None:
+            self.voice.close()
         log_event(logger, logging.WARNING, "shutdown_requested")
         self._poweroff()
         return {

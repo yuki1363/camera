@@ -256,35 +256,52 @@ def test_wobbling_score_near_threshold_does_not_flip_the_output(color_app):
     assert abs(status["release_threshold"] - 0.06) < 1e-9
 
 
-# --- 音声メッセージ ---
+# --- 音声メッセージ（報知器 BSV へのパルス出力） ---
 
-import wave  # noqa: E402
+class ManualTimer:
+    """パルスの終了を、テストが好きなときに起こす（実時間を待たない）。"""
 
-from capper_monitor.notify.voice import VoiceNotifier  # noqa: E402
+    instances = []
+
+    def __init__(self, interval, function):
+        self.function = function
+        self.daemon = False
+        self.cancelled = False
+        ManualTimer.instances.append(self)
+
+    def start(self):
+        pass
+
+    def cancel(self):
+        self.cancelled = True
+
+    def fire(self):
+        if not self.cancelled:
+            self.function()
 
 
-def make_voice_app(tmp_path, reset_pin_active=False):
-    wav = tmp_path / "refill.wav"
-    with wave.open(str(wav), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(8000)
-        w.writeframes(b"\0\0" * 80)
+def make_voice_app(tmp_path):
+    ManualTimer.instances = []
     yaml_text = COLOR_YAML.replace(
         "web:\n  enabled: true",
-        f"voice:\n  enabled: true\n  file: {wav}\n  repeat_interval_s: 30\nweb:\n  enabled: true",
-    )
+        "voice:\n  enabled: true\n  repeat_interval_s: 30\nweb:\n  enabled: true",
+    ).replace("gpio:\n  pin_factory: mock", "gpio:\n  pin_factory: mock\n  voice_output:\n    pin: 24")
     app, path = make_app(tmp_path, yaml_text)
-    calls = []
+    assert app.voice is not None
+    app.voice._timer_factory = ManualTimer
+    pin = app.gpio.voice_output._device.pin
+    return app, pin
 
-    class FakeProc:
-        returncode = 0
 
-        def poll(self):
-            return 0
+def pulses(pin):
+    """GPIO24 の ON になった回数（MockPinの状態履歴から数える）。"""
+    states = [s.state for s in pin.states]
+    return sum(1 for a, b in zip(states, states[1:]) if a == 0 and b == 1)
 
-    app.voice = VoiceNotifier(str(wav), ["aplay", "-q"], 30.0, popen=lambda argv, **kw: calls.append(argv) or FakeProc())
-    return app, calls
+
+def finish_pulse():
+    if ManualTimer.instances:
+        ManualTimer.instances[-1].fire()
 
 
 def red_tape_frame():
@@ -293,37 +310,43 @@ def red_tape_frame():
     return frame
 
 
-def test_voice_plays_once_when_red_appears_and_gpio_output_is_unchanged(tmp_path):
-    app, calls = make_voice_app(tmp_path)
+def setup_tape(app):
+    app._handle_command("set_roi", make_frame(), x=0.2, y=0.3, w=0.6, h=0.5)
+    app._handle_command("pick_color", red_tape_frame(), x=0.3, y=0.52, w=0.4, h=0.04)
+
+
+def test_a_pulse_is_sent_once_when_red_appears_and_the_plc_output_is_unchanged(tmp_path):
+    app, pin = make_voice_app(tmp_path)
     try:
-        app._handle_command("set_roi", make_frame(), x=0.2, y=0.3, w=0.6, h=0.5)
-        app._handle_command("pick_color", red_tape_frame(), x=0.3, y=0.52, w=0.4, h=0.04)
+        setup_tape(app)
         app._process_frame(make_frame(color=(200, 200, 200)))
-        assert calls == [] and app.gpio.alarm_output.is_on is False
+        assert pulses(pin) == 0 and app.gpio.alarm_output.is_on is False
         app._process_frame(red_tape_frame())
-        assert len(calls) == 1
-        assert app.gpio.alarm_output.is_on is True  # PLCへの出力は従来どおり
+        assert pulses(pin) == 1 and pin.state == 1
+        assert app.gpio.alarm_output.is_on is True  # PLCへの出力（GPIO17）は従来どおり
+        finish_pulse()
+        assert pin.state == 0  # パルスが終わるとOFFに戻る
         app._process_frame(red_tape_frame())
-        assert len(calls) == 1  # 30秒たつまでは繰り返さない
+        assert pulses(pin) == 1  # 30秒たつまでは繰り返さない
     finally:
         app.gpio.close()
 
 
 def test_reset_button_silences_the_voice_while_red_stays_visible(tmp_path):
-    app, calls = make_voice_app(tmp_path)
+    app, pin = make_voice_app(tmp_path)
     try:
-        app._handle_command("set_roi", make_frame(), x=0.2, y=0.3, w=0.6, h=0.5)
-        app._handle_command("pick_color", red_tape_frame(), x=0.3, y=0.52, w=0.4, h=0.04)
+        setup_tape(app)
         app._process_frame(red_tape_frame())
-        assert len(calls) == 1
-        pin = app.gpio.reset_button._button.pin
-        pin.drive_low()   # 物理リセットボタンを押す（内部プルアップ→GND）
+        finish_pulse()
+        assert pulses(pin) == 1
+        button = app.gpio.reset_button._button.pin
+        button.drive_low()   # 物理リセットボタンを押す（内部プルアップ→GND）
         app._process_frame(red_tape_frame())
-        pin.drive_high()  # 離す
+        button.drive_high()  # 離す
         app.voice._next_play_at = None  # 30秒待つ代わりに、次の再生時刻を過ぎた扱いにする
         for _ in range(3):
             app._process_frame(red_tape_frame())
-        assert len(calls) == 1
+        assert pulses(pin) == 1
         assert app.voice.muted is True
         for _ in range(6):  # 赤が消える（スコアのならしの分だけ数フレームかかる）→ 解除
             app._process_frame(make_frame(color=(200, 200, 200)))
@@ -332,15 +355,29 @@ def test_reset_button_silences_the_voice_while_red_stays_visible(tmp_path):
         app.gpio.close()
 
 
-def test_voice_test_command_and_status(tmp_path):
-    app, calls = make_voice_app(tmp_path)
+def test_voice_test_command_sends_a_pulse_and_status_reports_it(tmp_path):
+    app, pin = make_voice_app(tmp_path)
     try:
         result = app._handle_command("voice_test", make_frame())
-        assert "音声を再生しました" in result["message"]
-        assert len(calls) == 1
+        assert "BSV" in result["message"]
+        assert pulses(pin) == 1
+        with pytest.raises(CalibrationError):  # パルス送信中の連打は受け付けない
+            app._handle_command("voice_test", make_frame())
         app._publish(make_frame(), "test")
         status = app.frame_buffer.get_status()
         assert status["voice_enabled"] is True and status["voice_muted"] is False
+    finally:
+        app.gpio.close()
+
+
+def test_shutdown_turns_the_voice_output_off(tmp_path):
+    app, pin = make_voice_app(tmp_path)
+    try:
+        app._poweroff = lambda: None
+        app.voice.play()
+        assert pin.state == 1
+        app._handle_command("shutdown", make_frame())
+        assert pin.state == 0
     finally:
         app.gpio.close()
 

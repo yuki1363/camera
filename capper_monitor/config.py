@@ -294,6 +294,7 @@ class GpioConfig:
     reset_button: GpioInputConfig = field(default_factory=lambda: GpioInputConfig(pin=27, bounce_time_ms=200))
     plc_reset_input: GpioInputConfig = field(default_factory=lambda: GpioInputConfig(pin=22, bounce_time_ms=50))
     fault_output: Optional[GpioOutputConfig] = None
+    voice_output: Optional[GpioOutputConfig] = None  # 音声報知器（BSV）のCH1へつなぐ
 
     def validate(self) -> None:
         if self.pin_factory not in ("lgpio", "mock"):
@@ -310,6 +311,8 @@ class GpioConfig:
         }
         if self.fault_output is not None:
             pins["fault_output"] = self.fault_output.pin
+        if self.voice_output is not None:
+            pins["voice_output"] = self.voice_output.pin
         seen: dict = {}
         for role, pin in pins.items():
             if pin in seen:
@@ -380,25 +383,24 @@ class WebConfig:
 
 @dataclass(frozen=True)
 class VoiceConfig:
-    """キャップ減少を音声で知らせる設定。"""
+    """キャップ減少を音声で知らせる設定。
+
+    音声はパトライトのMP3再生報知器（BSV-24N）が鳴らす。ラズパイは、減少中に
+    repeat_interval_s ごとに gpio.voice_output へ pulse_ms のパルスを送り、1回鳴らす。
+    """
 
     enabled: bool = False
-    file: str = "assets/voice/refill.wav"
     repeat_interval_s: float = 30.0
-    command: tuple = ("aplay", "-q")
+    pulse_ms: int = 300
 
     def validate(self) -> None:
         if not self.enabled:
             return
-        if self.repeat_interval_s <= 0:
-            raise ConfigError("voice.repeat_interval_s は正の値である必要があります")
-        if not self.command or not all(isinstance(part, str) and part for part in self.command):
-            raise ConfigError("voice.command は再生コマンドと引数の文字列のリストで指定してください")
-        if not Path(self.file).is_file():
-            raise ConfigError(
-                f"voice.file の音声ファイルが見つかりません: {self.file}"
-                "（assets/voice/refill.wav を置くか、voice.enabled: false にしてください）"
-            )
+        if self.repeat_interval_s < 1:
+            raise ConfigError("voice.repeat_interval_s は1以上で指定してください")
+        # 100ms未満は報知器が入力として確定しない。音声（約2.5秒）より長いと保持扱いで繰り返し再生される
+        if not (100 <= self.pulse_ms <= 1000):
+            raise ConfigError("voice.pulse_ms は100〜1000の範囲で指定してください")
 
 
 @dataclass(frozen=True)
@@ -432,6 +434,11 @@ class AppConfig:
         self.web.validate()
         self.logging.validate()
         self.voice.validate()
+        if self.voice.enabled and self.gpio.voice_output is None:
+            raise ConfigError(
+                "voice.enabled: true には gpio.voice_output（報知器BSVへつなぐGPIO）の設定が必要です"
+                "（使わない場合は voice.enabled: false にしてください）"
+            )
 
 
 def _roi_from_dict(d: dict, path: str) -> RoiConfig:
@@ -449,19 +456,6 @@ def _resolve_path(value: str, base_dir: Path) -> str:
     candidate = Path(value)
     if candidate.is_absolute():
         return str(candidate)
-    return str((base_dir / candidate).resolve())
-
-
-def _resolve_voice_file(value: str, base_dir: Path) -> str:
-    """音声ファイルは、設定ファイルのある場所 → リポジトリのルートの順に探す。
-    設定ファイルを /etc に置き、音声は /opt/capper-monitor/assets に置く構成でも動かすため。"""
-    candidate = Path(value)
-    if candidate.is_absolute():
-        return str(candidate)
-    for root in (base_dir, Path(__file__).resolve().parent.parent):
-        found = (root / candidate).resolve()
-        if found.is_file():
-            return str(found)
     return str((base_dir / candidate).resolve())
 
 
@@ -603,6 +597,7 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
     reset_btn_raw = _as_dict(gpio_raw.get("reset_button", {"pin": 27}), "gpio.reset_button")
     plc_reset_raw = _as_dict(gpio_raw.get("plc_reset_input", {"pin": 22}), "gpio.plc_reset_input")
     fault_raw = gpio_raw.get("fault_output")
+    voice_out_raw = gpio_raw.get("voice_output")
 
     gpio = GpioConfig(
         pin_factory=gpio_raw.get("pin_factory", "lgpio"),
@@ -627,6 +622,14 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
                 active_high=bool(fault_raw.get("active_high", True)),
             )
             if fault_raw is not None
+            else None
+        ),
+        voice_output=(
+            GpioOutputConfig(
+                pin=int(_get(_as_dict(voice_out_raw, "gpio.voice_output"), "pin", "gpio.voice_output")),
+                active_high=bool(voice_out_raw.get("active_high", True)),
+            )
+            if voice_out_raw is not None
             else None
         ),
     )
@@ -667,14 +670,10 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
     )
 
     voice_raw = _as_dict(raw.get("voice", {}), "voice")
-    command = voice_raw.get("command", ["aplay", "-q"])
-    if not isinstance(command, (list, tuple)):
-        raise ConfigError("voice.command はリストで指定してください（例: [\"aplay\", \"-q\"]）")
     voice = VoiceConfig(
         enabled=bool(voice_raw.get("enabled", False)),
-        file=_resolve_voice_file(voice_raw.get("file", "assets/voice/refill.wav"), base_dir),
         repeat_interval_s=float(voice_raw.get("repeat_interval_s", 30.0)),
-        command=tuple(command),
+        pulse_ms=int(voice_raw.get("pulse_ms", 300)),
     )
 
     return AppConfig(

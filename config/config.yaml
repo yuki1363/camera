@@ -147,6 +147,12 @@ gpio:
     pull_up: true            # 絶縁モジュールの出力極性に合わせて設定すること
     bounce_time_ms: 50
 
+  # 音声報知器（パトライト BSV-24N）のCH1へつなぐ出力。PLCへの出力（alarm_output）とは別の
+  # 絶縁素子（PhotoMOSの無電圧接点）を使い、その接点をBSVの「CH1（空色）と電源(-)（黒）」の間につなぐ。
+  voice_output:
+    pin: 24
+    active_high: true
+
   # カメラ異常を専用出力で通知したい場合のみ設定する（任意、未設定ならログのみ）
   # fault_output:
   #   pin: 23
@@ -163,16 +169,13 @@ app:
     fault_after_failures: 20   # 連続失敗がこの回数を超えたらCRITICALログ＋fault_output ON
 
 # キャップ減少を音声で知らせる（パトライトの代わり。PLCへの出力も従来どおり行う）。
-# 減少中は repeat_interval_s ごとに繰り返し、リセット（物理ボタン／PLC信号）で、その減少が終わるまで止まる。
+# 音声は、パトライトのMP3再生報知器 BSV-24N が鳴らす。ラズパイは、減少中に repeat_interval_s ごとに
+# gpio.voice_output へパルスを送って1回鳴らす（報知器は動作モードA）。リセット（物理ボタン／PLC信号）を
+# 押すと、その減少が終わるまで鳴らさない。報知器のSDカードへの書き込みは README を参照。
 voice:
   enabled: true
-  # 音声ファイル。設定ファイルのある場所、なければ /opt/capper-monitor 内から探す。
-  # 別の声に替えるときは、16bit・モノラルのWAVをここに置く（scripts/make_voice.py でも作れる）。
-  file: assets/voice/refill.wav
-  repeat_interval_s: 30
-  # 再生コマンド。出力先を選ぶときは `aplay -l` でカード番号を調べて、例のように -D を足す。
-  #   command: ["aplay", "-q", "-D", "plughw:1,0"]
-  command: ["aplay", "-q"]
+  repeat_interval_s: 30   # 減少中は、この秒数ごとに1回鳴らす（音声の長さ約2.5秒より十分長くする）
+  pulse_ms: 300           # パルスの長さ。100〜1000。100ms未満は報知器が受け付けず、長すぎると繰り返し再生になる
 
 web:
   enabled: false     # スマホ監視ページを使う場合のみ true にする
