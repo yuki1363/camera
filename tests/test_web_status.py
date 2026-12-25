@@ -36,3 +36,43 @@ def test_stream_endpoint_returns_multipart_content_type():
     response = client.get("/stream.mjpg")
     assert response.status_code == 200
     assert "multipart/x-mixed-replace" in response.content_type
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_nobody_is_viewing_until_someone_touches_the_buffer():
+    clock = FakeClock()
+    buffer = FrameBuffer(clock=clock)
+    assert buffer.has_viewers() is False
+    buffer.touch_viewer()
+    assert buffer.has_viewers() is True
+    clock.now += 4.9
+    assert buffer.has_viewers() is True
+    clock.now += 0.2  # 最後に見られてから5秒をこえた
+    assert buffer.has_viewers() is False
+
+
+def test_status_and_stream_requests_mark_the_buffer_as_viewed():
+    buffer = FrameBuffer()
+    buffer.update_frame(b"jpeg")
+    client = create_app(buffer, WebConfig()).test_client()
+    client.get("/status")
+    assert buffer.has_viewers() is True
+
+    other = FrameBuffer()
+    other.update_frame(b"jpeg")
+    response = create_app(other, WebConfig()).test_client().get("/stream.mjpg", buffered=False)
+    next(response.response)  # 最初の1枚を取り出す
+    assert other.has_viewers() is True
+    response.close()
+
+
+def test_default_stream_settings_match_the_camera_capture_size():
+    web = WebConfig()
+    assert (web.stream_width, web.stream_height, web.jpeg_quality) == (1280, 720, 85)

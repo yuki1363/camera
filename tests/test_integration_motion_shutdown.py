@@ -385,3 +385,33 @@ def test_shutdown_turns_the_voice_output_off(tmp_path):
 def test_voice_test_is_refused_when_voice_is_disabled(app):
     with pytest.raises(CalibrationError):
         app._handle_command("voice_test", make_frame())
+
+
+# --- 配信映像は、見ている人がいるときだけ作る ---
+
+def test_stream_frame_is_encoded_only_while_someone_is_viewing(app, monkeypatch):
+    import capper_monitor.app as app_module
+
+    encoded = []
+    real = app_module.cv2.imencode
+    monkeypatch.setattr(app_module.cv2, "imencode", lambda *a, **k: encoded.append(1) or real(*a, **k))
+
+    app._publish(make_frame(), "t")
+    assert encoded == []  # 誰も見ていない → JPEG化しない
+    assert app.frame_buffer.get_frame() is None
+    assert app.frame_buffer.get_status()["reason"] == "t"  # 状態は毎回更新される
+
+    app.frame_buffer.touch_viewer()
+    app._publish(make_frame(), "t2")
+    assert encoded == [1] and app.frame_buffer.get_frame() is not None
+
+
+def test_overlay_line_and_text_scale_with_the_stream_width(app):
+    import numpy as np
+
+    small = np.zeros((360, 640, 3), dtype=np.uint8)
+    large = np.zeros((720, 1280, 3), dtype=np.uint8)
+    app._draw_overlay(small)
+    app._draw_overlay(large)
+    # 同じ範囲を描いても、高解像度のほうが枠線が太い（同じ見た目になるように比例させる）
+    assert np.count_nonzero(large) > 3 * np.count_nonzero(small)

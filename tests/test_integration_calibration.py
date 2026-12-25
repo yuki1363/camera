@@ -176,6 +176,7 @@ def test_main_loop_executes_command_from_web_thread(app):
 
 def test_stream_keeps_updating_during_camera_misalignment(app):
     app.alignment_checker = AlwaysFailingAlignmentChecker()
+    app.frame_buffer.touch_viewer()  # 画面を開いている人がいる状態
     app._process_frame(make_frame())
 
     assert app.frame_buffer.get_frame() is not None

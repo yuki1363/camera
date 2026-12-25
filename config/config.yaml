@@ -181,10 +181,13 @@ web:
   enabled: false     # スマホ監視ページを使う場合のみ true にする
   host: 0.0.0.0
   port: 8080
-  stream_width: 640    # 検知用より低解像度・低フレームレートにしてPi負荷を抑える
-  stream_height: 360
+  # スマホに流す映像（検知には使わない）。検知用のカメラ映像（camera.picamera2.width/height、
+  # 既定1280x720）と同じ大きさにしてある。これより大きくしてもカメラの解像度が上がるわけではない。
+  # 遅い・重いときは 960x540 / 品質75 に下げる。誰も画面を開いていないときは映像を作らず、負荷はかからない。
+  stream_width: 1280
+  stream_height: 720
   stream_fps: 8
-  jpeg_quality: 70
+  jpeg_quality: 85
   # スマホの調整画面（http://<ラズパイのIP>:8080/calibrate）からROI・基準フレーム・
   # しきい値を変更・保存できるようにする。現場での調整が終わったら false にして、
   # Wi-Fiにつないだ人が設定を変えられないようにすることを推奨。

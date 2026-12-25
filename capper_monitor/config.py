@@ -363,10 +363,10 @@ class WebConfig:
     enabled: bool = False
     host: str = "0.0.0.0"
     port: int = 8080
-    stream_width: int = 640
-    stream_height: int = 360
+    stream_width: int = 1280
+    stream_height: int = 720
     stream_fps: int = 8
-    jpeg_quality: int = 70
+    jpeg_quality: int = 85
     calibration_enabled: bool = True
     shutdown_enabled: bool = False
 
@@ -652,10 +652,10 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
         enabled=bool(web_raw.get("enabled", False)),
         host=web_raw.get("host", "0.0.0.0"),
         port=int(web_raw.get("port", 8080)),
-        stream_width=int(web_raw.get("stream_width", 640)),
-        stream_height=int(web_raw.get("stream_height", 360)),
+        stream_width=int(web_raw.get("stream_width", 1280)),
+        stream_height=int(web_raw.get("stream_height", 720)),
         stream_fps=int(web_raw.get("stream_fps", 8)),
-        jpeg_quality=int(web_raw.get("jpeg_quality", 70)),
+        jpeg_quality=int(web_raw.get("jpeg_quality", 85)),
         calibration_enabled=bool(web_raw.get("calibration_enabled", True)),
         shutdown_enabled=bool(web_raw.get("shutdown_enabled", False)),
     )

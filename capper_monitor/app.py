@@ -279,12 +279,14 @@ class App:
         if self.frame_buffer is None:
             return
         web_cfg = self.config.web
-        resized = cv2.resize(frame, (web_cfg.stream_width, web_cfg.stream_height))
-        self._draw_overlay(resized)
-        self._draw_mask_view(resized)
-        ok, buf = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), web_cfg.jpeg_quality])
-        if ok:
-            self.frame_buffer.update_frame(buf.tobytes())
+        # 解像度が高いと縮小とJPEG化の負荷が大きいので、誰も見ていないときは作らない
+        if self.frame_buffer.has_viewers():
+            resized = cv2.resize(frame, (web_cfg.stream_width, web_cfg.stream_height))
+            self._draw_overlay(resized)
+            self._draw_mask_view(resized)
+            ok, buf = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), web_cfg.jpeg_quality])
+            if ok:
+                self.frame_buffer.update_frame(buf.tobytes())
 
         cfg = self._detection_cfg
         self.frame_buffer.update_status(
@@ -603,9 +605,15 @@ class App:
 
 
 def _draw_roi(image: np.ndarray, roi_cfg, color, label: str) -> None:
+    # 枠線と文字の大きさは、幅640の映像を基準に、映像の幅に比例させる（高解像度でも同じ見た目にする）
+    scale = max(1.0, image.shape[1] / 640.0)
+    thickness = max(2, round(2 * scale))
     x0, y0, x1, y1 = RoiFractional(roi_cfg.x, roi_cfg.y, roi_cfg.w, roi_cfg.h).to_pixels(image.shape)
-    cv2.rectangle(image, (x0, y0), (x1 - 1, y1 - 1), color, 2)
-    cv2.putText(image, label, (x0 + 3, max(y0 - 6, 18)), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+    cv2.rectangle(image, (x0, y0), (x1 - 1, y1 - 1), color, thickness)
+    cv2.putText(
+        image, label, (x0 + 3, max(y0 - round(6 * scale), round(18 * scale))),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.7 * scale, color, thickness,
+    )
 
 
 def _roi_dict(roi) -> Optional[dict]:

@@ -36,6 +36,7 @@ def create_app(frame_buffer: FrameBuffer, web_config: WebConfig, commands=None) 
 
     @app.route("/status")
     def status():
+        frame_buffer.touch_viewer()
         return jsonify(frame_buffer.get_status())
 
     @app.route("/stream.mjpg")
@@ -43,6 +44,7 @@ def create_app(frame_buffer: FrameBuffer, web_config: WebConfig, commands=None) 
         def generate():
             interval = 1.0 / web_config.stream_fps
             while True:
+                frame_buffer.touch_viewer()
                 frame = frame_buffer.get_frame()
                 if frame is not None:
                     yield (
