@@ -2,12 +2,13 @@
 
   pip install pyopenjtalk          # 読み上げ（初回に辞書をダウンロードする）
   # ffmpeg（libmp3lame入り）も必要
-  python scripts/make_bsv_sd.py                         # assets/bsv_sd/ を作り直す
-  python scripts/make_bsv_sd.py "文章" 出力フォルダ
+  python scripts/make_bsv_sd.py                         # assets/bsv_sd/ と assets/voice/refill.wav を作り直す
+  python scripts/make_bsv_sd.py "文章" 出力フォルダ      # 出力フォルダだけ（WAVは作らない）
 
 出力フォルダには次の2つができる。これをSDカード（SDV-2GP□、FAT16）のルートにコピーする。
   001.MP3     CH1（ラズパイのパルス）で鳴る音声。MP3タグなし・64kbps固定・モノラル
   MODE-A.TXT  動作モードA（ビット入力ノーマル再生）を指定する空ファイル
+既定の実行では、ラズパイのスピーカー（Bluetooth）用に、同じ音声のWAV（assets/voice/refill.wav）も作る。
 
 取扱説明書の条件：MPEG-1 Layer III、32/64kbps、MP3タグ(ID3/APE/RIFF)を付けない、
 BSV-24□□は508KBまで（BSV-24□L□は4090KBまで）。
@@ -24,6 +25,7 @@ import numpy as np
 
 DEFAULT_TEXT = "キャップを補充してください"
 DEFAULT_OUT = Path(__file__).resolve().parents[1] / "assets" / "bsv_sd"
+DEFAULT_WAV = Path(__file__).resolve().parents[1] / "assets" / "voice" / "refill.wav"
 LEADING_SILENCE_S = 0.2   # 再生の頭が欠けないための無音
 PEAK = 0.8                 # 音割れしないよう、最大音量の80%にそろえる
 SAMPLE_RATE = 44100        # MPEG-1 Layer III は 32/44.1/48kHz
@@ -73,6 +75,13 @@ def main(argv) -> int:
         wav_path = Path(tmp) / "voice.wav"
         write_wav(wav_path, samples, sample_rate)
         to_mp3(wav_path, out / "001.MP3")
+        if len(argv) <= 2:  # 既定の実行のときだけ、スピーカー用のWAVも同じ音声で作る
+            DEFAULT_WAV.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-i", str(out / "001.MP3"), "-ac", "1", "-ar", str(SAMPLE_RATE),
+                 "-c:a", "pcm_s16le", str(DEFAULT_WAV)],
+                check=True,
+            )
     (out / "MODE-A.TXT").write_text("", encoding="ascii")
     size = (out / "001.MP3").stat().st_size
     print(f"{out}/001.MP3（{size / 1024:.1f}KB, {len(samples) / sample_rate:.1f}秒）と MODE-A.TXT を作りました: {text}")

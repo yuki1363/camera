@@ -29,7 +29,7 @@ from capper_monitor.detection.roi import RoiFractional
 from capper_monitor.detection.score_filter import ScoreFilter
 from capper_monitor.io.gpio import GpioResources, create_gpio_resources
 from capper_monitor.logging_setup import log_event
-from capper_monitor.notify.voice import VoiceNotifier
+from capper_monitor.notify.voice import BsvPulsePlayer, SpeakerPlayer, VoiceNotifier
 from capper_monitor.runtime import SingletonLock, WatchdogNotifier
 from capper_monitor.state_machine import AlarmStateMachine, DetectionDebouncer
 from capper_monitor.web.frame_buffer import FrameBuffer
@@ -104,9 +104,16 @@ class App:
         self._motion_history: deque = deque()
         self._show_mask = False
         v = config.voice
-        self.voice: Optional[VoiceNotifier] = (
-            VoiceNotifier(self.gpio.voice_output, v.repeat_interval_s, v.pulse_ms / 1000.0) if v.enabled else None
-        )
+        self.voice: Optional[VoiceNotifier] = None
+        if v.enabled:
+            bsv = (
+                BsvPulsePlayer(self.gpio.voice_output, v.pulse_ms / 1000.0)
+                if self.gpio.voice_output is not None
+                else None
+            )
+            self.voice = VoiceNotifier(
+                bsv, SpeakerPlayer(v.command, v.file), v.repeat_interval_s, output=v.output, volume=v.volume
+            )
         sf = config.detection.score_filter
         self.score_filter = ScoreFilter(sf.window_frames, sf.release_ratio)
         self._last_raw_score: Optional[float] = None
@@ -308,6 +315,10 @@ class App:
             shutdown_enabled=self._shutdown_enabled,
             voice_enabled=self.voice is not None,
             voice_muted=self.voice.muted if self.voice is not None else False,
+            voice_output=self.voice.output if self.voice is not None else None,
+            voice_volume=self.voice.volume if self.voice is not None else None,
+            voice_bsv_available=self.voice.bsv_available if self.voice is not None else False,
+            voice_error=self.voice.last_error if self.voice is not None else None,
             roi={"x": cfg.roi.x, "y": cfg.roi.y, "w": cfg.roi.w, "h": cfg.roi.h},
             color_hsv=list(self.detector.hsv_range[0]) + list(self.detector.hsv_range[1])
             if isinstance(self.detector, ColorMaskDetector)
@@ -349,6 +360,7 @@ class App:
             "pick_color": self._cmd_pick_color,
             "toggle_mask": self._cmd_toggle_mask,
             "voice_test": self._cmd_voice_test,
+            "set_voice": self._cmd_set_voice,
             "capture_baseline": self._cmd_capture_baseline,
             "capture_alignment": self._cmd_capture_alignment,
             "save": self._cmd_save,
@@ -393,10 +405,30 @@ class App:
     def _cmd_voice_test(self, frame: np.ndarray) -> dict:
         if self.voice is None:
             raise CalibrationError("音声が無効です（voice.enabled: false）")
+        output = self.voice.output
+        if output == "off":
+            raise CalibrationError("鳴らす先が「なし」になっています。鳴らす先を選んでからもう一度押してください。")
         if not self.voice.play():
-            raise CalibrationError("前の信号を送信中です。少し待ってからもう一度押してください。")
+            raise CalibrationError("前の音声を再生中です。終わってからもう一度押してください。")
+        targets = {
+            "bsv": "音声報知器（BSV）へ信号を送りました。鳴らない場合は、配線・電源・SDカード・音量を確認してください。",
+            "speaker": "スピーカーで再生を始めました。聞こえない場合は、スピーカーの接続（Bluetooth）と音量を確認してください。",
+            "both": "報知器（BSV）とスピーカーの両方で鳴らしました。",
+        }
+        return {"message": targets[output]}
+
+    def _cmd_set_voice(self, frame: np.ndarray, output: str, volume: float) -> dict:
+        if self.voice is None:
+            raise CalibrationError("音声が無効です（voice.enabled: false）")
+        try:
+            self.voice.set_output(output)
+            self.voice.set_volume(float(volume))
+        except ValueError as exc:
+            raise CalibrationError(str(exc)) from exc
+        log_event(logger, logging.INFO, "calibration_voice_updated", output=output, volume=f"{float(volume):g}")
+        labels = {"bsv": "報知器（BSV）", "speaker": "スピーカー", "both": "報知器とスピーカーの両方", "off": "なし"}
         return {
-            "message": "音声報知器（BSV）へ信号を送りました。鳴らない場合は、配線・電源・SDカード・音量を確認してください。"
+            "message": f"鳴らす先を「{labels[output]}」、スピーカーの音量を {float(volume):g}% にしました。「保存」で確定してください。"
         }
 
     def _cmd_toggle_mask(self, frame: np.ndarray) -> dict:
@@ -534,6 +566,7 @@ class App:
             motion_roi=cfg.refill_detection.roi,
             motion_ratio=cfg.refill_detection.motion_ratio,
             color_hsv=(cfg.color_mask.hsv_lower, cfg.color_mask.hsv_upper),
+            voice=(self.voice.output, int(self.voice.volume)) if self.voice is not None else None,
         )
         log_event(logger, logging.INFO, "calibration_saved", path=self._config_path)
         return {"message": "保存しました。再起動後もこの設定で動作します。"}

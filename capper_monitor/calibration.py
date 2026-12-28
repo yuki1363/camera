@@ -71,6 +71,7 @@ def save_calibration(
     motion_roi=None,
     motion_ratio: Optional[float] = None,
     color_hsv=None,
+    voice=None,
 ) -> None:
     """ROIと各方式のしきい値、補充の動き検知（範囲・しきい値）だけを書き換える。
     コメントや他の設定値はそのまま残す。"""
@@ -89,6 +90,12 @@ def save_calibration(
     for strategy, value in (thresholds or {}).items():
         section = detection.setdefault(strategy, {})
         section[_THRESHOLD_KEYS[strategy]] = round(float(value), 4)
+
+    if voice is not None:
+        voice_output, voice_volume = voice
+        voice_map = data.setdefault("voice", {})
+        voice_map["output"] = voice_output
+        voice_map["volume"] = int(voice_volume)
 
     if color_hsv is not None:
         lower, upper = color_hsv

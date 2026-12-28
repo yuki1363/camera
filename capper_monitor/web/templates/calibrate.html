@@ -98,8 +98,19 @@
     </div>
 
     <div class="step" id="step-voice" hidden>
-      <p>音声メッセージ（キャップ減少中に、報知器（BSV）が「キャップを補充してください」と繰り返し鳴る。リセットボタンで、その減少が終わるまで止まる）</p>
-      <button id="btn-voice-test">音声のテスト再生（報知器が鳴るか確認）</button>
+      <p>音声メッセージ（キャップ減少中に「キャップを補充してください」と繰り返し鳴る。リセットボタンで、その減少が終わるまで止まる）。鳴らす先を選ぶ。変えたらすぐ反映され、「保存」で確定する</p>
+      <div id="voice-outputs" style="margin:6px 0 10px">
+        <label style="display:block;padding:6px 0"><input type="radio" name="voice-output" value="bsv"> 報知器（BSV）</label>
+        <label style="display:block;padding:6px 0"><input type="radio" name="voice-output" value="speaker"> Bluetoothスピーカー</label>
+        <label style="display:block;padding:6px 0"><input type="radio" name="voice-output" value="both"> 両方</label>
+        <label style="display:block;padding:6px 0"><input type="radio" name="voice-output" value="off"> 鳴らさない（なし）</label>
+      </div>
+      <div style="margin:6px 0 10px">
+        <label for="voice-volume">スピーカーの音量：<b id="voice-volume-label">80</b>%
+          <span style="color:#888">（報知器の音量は本体のボリューム）</span></label>
+        <input id="voice-volume" type="range" min="0" max="100" step="5" value="80" style="width:100%">
+      </div>
+      <button id="btn-voice-test">音声のテスト再生（選んだ鳴らし先で鳴らす）</button>
       <div class="info" id="voice-info" style="margin:8px 0"></div>
     </div>
 
@@ -243,6 +254,24 @@ document.getElementById('btn-pick-color').addEventListener('click', async () => 
   }
 });
 document.getElementById('btn-voice-test').addEventListener('click', () => post('/api/voice_test'));
+
+// 鳴らす先・音量。変えたらすぐ反映する（「保存」で設定ファイルに書く）
+let voiceEdited = false;
+const voiceVolume = document.getElementById('voice-volume');
+const voiceRadios = Array.from(document.querySelectorAll('input[name="voice-output"]'));
+async function applyVoice() {
+  const checked = voiceRadios.find(r => r.checked);
+  if (!checked) return;
+  if (await post('/api/voice_settings', { output: checked.value, volume: parseFloat(voiceVolume.value) })) {
+    voiceEdited = false;
+  }
+}
+voiceRadios.forEach(r => r.addEventListener('change', () => { voiceEdited = true; applyVoice(); }));
+voiceVolume.addEventListener('input', () => {
+  voiceEdited = true;
+  document.getElementById('voice-volume-label').textContent = voiceVolume.value;
+});
+voiceVolume.addEventListener('change', applyVoice);
 document.getElementById('btn-toggle-mask').addEventListener('click', () => post('/api/toggle_mask'));
 document.getElementById('btn-motion-auto').addEventListener('click', async () => {
   if (await post('/api/motion_auto')) {
@@ -320,8 +349,18 @@ async function pollStatus() {
 
     document.getElementById('step-voice').hidden = !s.voice_enabled;
     if (s.voice_enabled) {
-      document.getElementById('voice-info').textContent =
-        s.voice_muted ? '状態: リセットで停止中（この減少が終わるまで鳴りません）' : '状態: 有効';
+      voiceRadios.forEach(r => { r.disabled = !CALIBRATION_ENABLED || ((r.value === 'bsv' || r.value === 'both') && !s.voice_bsv_available); });
+      voiceVolume.disabled = !CALIBRATION_ENABLED;
+      if (!voiceEdited && !busy) {
+        voiceRadios.forEach(r => { r.checked = (r.value === s.voice_output); });
+        if (document.activeElement !== voiceVolume) {
+          voiceVolume.value = s.voice_volume;
+          document.getElementById('voice-volume-label').textContent = Math.round(s.voice_volume);
+        }
+      }
+      const parts = [s.voice_muted ? '状態: リセットで停止中（この減少が終わるまで鳴りません）' : '状態: 有効'];
+      if (s.voice_error) parts.push('スピーカーのエラー: ' + s.voice_error);
+      document.getElementById('voice-info').textContent = parts.join(' / ');
     }
     if (s.configured_strategy === 'color_mask' && s.color_hsv) {
       const m = s.roi_hsv ? 'ROI内の色の中央値: 色相 <b>' + s.roi_hsv[0] + '</b> / 彩度 <b>' + s.roi_hsv[1] + '</b> / 明度 <b>' + s.roi_hsv[2] + '</b><br>' : '';

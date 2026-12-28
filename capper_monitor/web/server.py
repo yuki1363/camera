@@ -107,6 +107,18 @@ def create_app(frame_buffer: FrameBuffer, web_config: WebConfig, commands=None) 
             return jsonify(ok=False, error="範囲の指定が不正です"), 400
         return run_command("pick_color", **values)
 
+    @app.route("/api/voice_settings", methods=["POST"])
+    def api_voice_settings():
+        body = request.get_json(silent=True) or {}
+        output = body.get("output")
+        try:
+            volume = float(body["volume"])
+        except (KeyError, TypeError, ValueError):
+            return jsonify(ok=False, error="音量の指定が不正です"), 400
+        if not isinstance(output, str):
+            return jsonify(ok=False, error="鳴らす先の指定が不正です"), 400
+        return run_command("set_voice", output=output, volume=volume)
+
     @app.route("/api/voice_test", methods=["POST"])
     def api_voice_test():
         return run_command("voice_test")

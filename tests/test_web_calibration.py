@@ -157,3 +157,16 @@ def test_voice_test_is_forwarded_and_blocked_without_calibration():
     assert commands.calls == [("voice_test", {})]
     blocked = StubCommands()
     assert make_client_with(blocked, calibration_enabled=False).post("/api/voice_test").status_code == 403
+
+
+def test_voice_settings_are_forwarded_and_validated():
+    commands = StubCommands()
+    client = make_client_with(commands)
+    ok = client.post("/api/voice_settings", json={"output": "speaker", "volume": 40})
+    assert ok.status_code == 200
+    assert commands.calls == [("set_voice", {"output": "speaker", "volume": 40.0})]
+    assert client.post("/api/voice_settings", json={"output": "speaker"}).status_code == 400
+    assert client.post("/api/voice_settings", json={"output": 3, "volume": 10}).status_code == 400
+    assert make_client_with(StubCommands(), calibration_enabled=False).post(
+        "/api/voice_settings", json={"output": "off", "volume": 0}
+    ).status_code == 403

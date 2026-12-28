@@ -288,7 +288,7 @@ def make_voice_app(tmp_path):
     ).replace("gpio:\n  pin_factory: mock", "gpio:\n  pin_factory: mock\n  voice_output:\n    pin: 24")
     app, path = make_app(tmp_path, yaml_text)
     assert app.voice is not None
-    app.voice._timer_factory = ManualTimer
+    app.voice._bsv._timer_factory = ManualTimer
     pin = app.gpio.voice_output._device.pin
     return app, pin
 
@@ -415,3 +415,61 @@ def test_overlay_line_and_text_scale_with_the_stream_width(app):
     app._draw_overlay(large)
     # 同じ範囲を描いても、高解像度のほうが枠線が太い（同じ見た目になるように比例させる）
     assert np.count_nonzero(large) > 3 * np.count_nonzero(small)
+
+
+# --- 鳴らす先と音量の切り替え（スマホ画面から） ---
+
+def test_set_voice_switches_the_output_and_the_volume(tmp_path):
+    app, pin = make_voice_app(tmp_path)
+    try:
+        started = []
+        app.voice._speaker._popen = lambda argv, **kw: started.append(argv) or type(
+            "P", (), {"poll": lambda s: 0, "returncode": 0, "terminate": lambda s: None}
+        )()
+        result = app._handle_command("set_voice", make_frame(), output="speaker", volume=35)
+        assert "スピーカー" in result["message"] and "35" in result["message"]
+        assert app.voice.output == "speaker" and app.voice.volume == 35
+        app._handle_command("voice_test", make_frame())
+        assert pulses(pin) == 0  # BSVへはパルスを送らない
+        assert started and started[0][2] == "0.35"  # 音量が再生コマンドに渡る
+        app._publish(make_frame(), "t")
+        status = app.frame_buffer.get_status()
+        assert (status["voice_output"], status["voice_volume"], status["voice_bsv_available"]) == ("speaker", 35, True)
+    finally:
+        app.gpio.close()
+
+
+def test_set_voice_rejects_bad_values_and_a_missing_bsv_output(tmp_path):
+    app, pin = make_voice_app(tmp_path)
+    try:
+        with pytest.raises(CalibrationError):
+            app._handle_command("set_voice", make_frame(), output="radio", volume=50)
+        with pytest.raises(CalibrationError):
+            app._handle_command("set_voice", make_frame(), output="bsv", volume=150)
+        assert app.voice.output == "bsv" and app.voice.volume == 80  # 失敗したら変わらない
+    finally:
+        app.gpio.close()
+
+
+def test_voice_test_is_refused_when_the_output_is_off(tmp_path):
+    app, pin = make_voice_app(tmp_path)
+    try:
+        app._handle_command("set_voice", make_frame(), output="off", volume=80)
+        with pytest.raises(CalibrationError, match="なし"):
+            app._handle_command("voice_test", make_frame())
+    finally:
+        app.gpio.close()
+
+
+def test_voice_output_and_volume_are_saved_and_survive_a_restart(tmp_path):
+    app, pin = make_voice_app(tmp_path)
+    try:
+        frame = red_tape_frame()
+        setup_tape(app)
+        app._handle_command("capture_alignment", frame)
+        app._handle_command("set_voice", frame, output="both", volume=55)
+        app._handle_command("save", frame)
+    finally:
+        app.gpio.close()
+    saved = load_config(tmp_path / "config.yaml").voice
+    assert (saved.output, saved.volume) == ("both", 55)

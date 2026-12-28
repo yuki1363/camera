@@ -385,22 +385,37 @@ class WebConfig:
 class VoiceConfig:
     """キャップ減少を音声で知らせる設定。
 
-    音声はパトライトのMP3再生報知器（BSV-24N）が鳴らす。ラズパイは、減少中に
-    repeat_interval_s ごとに gpio.voice_output へ pulse_ms のパルスを送り、1回鳴らす。
+    鳴らす先（output）：
+      bsv     パトライトのMP3再生報知器（BSV-24N）へ、repeat_interval_s ごとに pulse_ms のパルスを送って1回鳴らす
+      speaker ラズパイにつないだスピーカー（Bluetoothなど）で、音声ファイルを再生コマンドで鳴らす
+      both    両方   /   off  鳴らさない
+    スマホの調整画面で切り替えられる（保存すると、この設定に書き込まれる）。
     """
 
     enabled: bool = False
+    output: str = "bsv"
     repeat_interval_s: float = 30.0
     pulse_ms: int = 300
+    volume: int = 80
+    file: str = "assets/voice/refill.wav"
+    command: tuple = ("pw-play", "--volume", "{volume}", "{file}")
 
     def validate(self) -> None:
         if not self.enabled:
             return
+        if self.output not in ("bsv", "speaker", "both", "off"):
+            raise ConfigError(f"voice.output は bsv / speaker / both / off のどれかで指定してください: {self.output!r}")
         if self.repeat_interval_s < 1:
             raise ConfigError("voice.repeat_interval_s は1以上で指定してください")
         # 100ms未満は報知器が入力として確定しない。音声（約2.5秒）より長いと保持扱いで繰り返し再生される
         if not (100 <= self.pulse_ms <= 1000):
             raise ConfigError("voice.pulse_ms は100〜1000の範囲で指定してください")
+        if not (0 <= self.volume <= 100):
+            raise ConfigError("voice.volume は0〜100の範囲で指定してください")
+        if not self.command or not all(isinstance(part, str) and part for part in self.command):
+            raise ConfigError("voice.command は再生コマンドと引数の文字列のリストで指定してください")
+        if not Path(self.file).is_file():
+            raise ConfigError(f"voice.file の音声ファイルが見つかりません: {self.file}")
 
 
 @dataclass(frozen=True)
@@ -434,10 +449,10 @@ class AppConfig:
         self.web.validate()
         self.logging.validate()
         self.voice.validate()
-        if self.voice.enabled and self.gpio.voice_output is None:
+        if self.voice.enabled and self.voice.output in ("bsv", "both") and self.gpio.voice_output is None:
             raise ConfigError(
-                "voice.enabled: true には gpio.voice_output（報知器BSVへつなぐGPIO）の設定が必要です"
-                "（使わない場合は voice.enabled: false にしてください）"
+                "voice.output が bsv / both のときは gpio.voice_output（報知器BSVへつなぐGPIO）の設定が必要です"
+                "（スピーカーだけなら voice.output: speaker にしてください）"
             )
 
 
@@ -456,6 +471,19 @@ def _resolve_path(value: str, base_dir: Path) -> str:
     candidate = Path(value)
     if candidate.is_absolute():
         return str(candidate)
+    return str((base_dir / candidate).resolve())
+
+
+def _resolve_voice_file(value: str, base_dir: Path) -> str:
+    """音声ファイルは、設定ファイルのある場所 → リポジトリのルートの順に探す。
+    設定ファイルを /etc に置き、音声は /opt/capper-monitor/assets に置く構成でも動かすため。"""
+    candidate = Path(value)
+    if candidate.is_absolute():
+        return str(candidate)
+    for root in (base_dir, Path(__file__).resolve().parent.parent):
+        found = (root / candidate).resolve()
+        if found.is_file():
+            return str(found)
     return str((base_dir / candidate).resolve())
 
 
@@ -670,10 +698,17 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
     )
 
     voice_raw = _as_dict(raw.get("voice", {}), "voice")
+    command = voice_raw.get("command", ["pw-play", "--volume", "{volume}", "{file}"])
+    if not isinstance(command, (list, tuple)):
+        raise ConfigError("voice.command はリストで指定してください（例: [\"pw-play\", \"{file}\"]）")
     voice = VoiceConfig(
         enabled=bool(voice_raw.get("enabled", False)),
+        output=str(voice_raw.get("output", "bsv")),
         repeat_interval_s=float(voice_raw.get("repeat_interval_s", 30.0)),
         pulse_ms=int(voice_raw.get("pulse_ms", 300)),
+        volume=int(voice_raw.get("volume", 80)),
+        file=_resolve_voice_file(voice_raw.get("file", "assets/voice/refill.wav"), base_dir),
+        command=tuple(command),
     )
 
     return AppConfig(

@@ -169,13 +169,25 @@ app:
     fault_after_failures: 20   # 連続失敗がこの回数を超えたらCRITICALログ＋fault_output ON
 
 # キャップ減少を音声で知らせる（パトライトの代わり。PLCへの出力も従来どおり行う）。
-# 音声は、パトライトのMP3再生報知器 BSV-24N が鳴らす。ラズパイは、減少中に repeat_interval_s ごとに
-# gpio.voice_output へパルスを送って1回鳴らす（報知器は動作モードA）。リセット（物理ボタン／PLC信号）を
-# 押すと、その減少が終わるまで鳴らさない。報知器のSDカードへの書き込みは README を参照。
+# 減少中は、すぐ1回、その後 repeat_interval_s ごとに鳴らす。リセット（物理ボタン／PLC信号）を
+# 押すと、その減少が終わるまで鳴らさない。鳴らす先と音量は、スマホの調整画面で切り替えられる（「保存」で書き込まれる）。
 voice:
   enabled: true
+  # 鳴らす先:
+  #   bsv     パトライトのMP3再生報知器 BSV-24N（ラズパイが gpio.voice_output へパルスを送り、SDカードの音声を1回鳴らす）
+  #   speaker ラズパイにつないだスピーカー（Bluetoothなど）で、下の file を command で再生する
+  #   both    両方 / off  鳴らさない
+  output: bsv
   repeat_interval_s: 30   # 減少中は、この秒数ごとに1回鳴らす（音声の長さ約2.5秒より十分長くする）
-  pulse_ms: 300           # パルスの長さ。100〜1000。100ms未満は報知器が受け付けず、長すぎると繰り返し再生になる
+  pulse_ms: 300           # BSV用のパルスの長さ。100〜1000。100ms未満は報知器が受け付けず、長すぎると繰り返し再生になる
+  volume: 80              # スピーカーの音量 0〜100（再生のたびにコマンドへ渡す。BSVの音量は本体のボリューム）
+  # スピーカー用。file は設定ファイルのある場所、なければ /opt/capper-monitor 内から探す。
+  # command の {file}=音声ファイル、{volume}=0.0〜1.0、{volume_pa}=0〜65536 に置き換わる。
+  #   PipeWire（Raspberry Pi OS Bookworm の標準）: ["pw-play", "--volume", "{volume}", "{file}"]
+  #   PulseAudio互換:                               ["paplay", "--volume={volume_pa}", "{file}"]
+  #   ALSA（Bluetoothでは通常使わない）:            ["aplay", "-q", "{file}"]
+  file: assets/voice/refill.wav
+  command: ["pw-play", "--volume", "{volume}", "{file}"]
 
 web:
   enabled: false     # スマホ監視ページを使う場合のみ true にする

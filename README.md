@@ -383,9 +383,12 @@ sudo visudo -cf /etc/sudoers.d/capper-monitor-poweroff   # "parsed OK" と出る
 
 ## 音声メッセージ（キャップ減少のお知らせ）
 
-キャップ減少中（赤が見えている間）に、パトライトの**薄型MP3再生報知器 BSV-24N**が
-「キャップを補充してください」と鳴ります。ラズパイは報知器へ信号（パルス）を送るだけで、
-音声そのものは報知器のSDカードに入れたMP3を再生します。
+キャップ減少中（赤が見えている間）に、「キャップを補充してください」と鳴ります。鳴らす先は、スマホの調整画面で
+**報知器（BSV）／Bluetoothスピーカー／両方／鳴らさない**から選べます（既定は報知器）。
+
+- **報知器（パトライト 薄型MP3再生報知器 BSV-24N）**：ラズパイは報知器へ信号（パルス）を送るだけで、
+  音声そのものは報知器のSDカードに入れたMP3を再生します（以下の「必要なもの」〜「取り付けと音量」）。
+- **Bluetoothスピーカー**：ラズパイが音声ファイルを再生します（「Bluetoothスピーカーで鳴らす」）。
 
 - 減少になるとすぐ1回、その後は30秒ごとに繰り返します（`voice.repeat_interval_s`）。
   補充されて赤が見えなくなると止まります（鳴っている最中の音は最後まで鳴ります）。
@@ -447,9 +450,43 @@ sudo visudo -cf /etc/sudoers.d/capper-monitor-poweroff   # "parsed OK" と出る
 - 音量：本体のボリューム。フロントカバーを反時計回りに45°回して開け、刃厚0.5mm以下のプラスドライバーで**軽く**回します
   （0.05N·mより強いと壊れます）。出荷時の位置は説明書の図の「A」です。
 
+### Bluetoothスピーカーで鳴らす（報知器の代わり、または一緒に）
+
+スマホの調整画面の「音声メッセージ」で、鳴らす先を **報知器（BSV）／Bluetoothスピーカー／両方／鳴らさない** から選べます
+（変えるとすぐ反映され、「保存」で設定ファイルに書かれます）。BSVのSDカードがうまくいかない間も、
+Bluetoothスピーカーなら鳴らせます。スピーカーの**音量（0〜100%）**もスマホで変えられます
+（報知器の音量は、本体のボリュームです）。
+
+- **音が出る仕組み**：ラズパイが、`voice.command`（既定 `pw-play`）で、`assets/voice/refill.wav`（報知器のMP3と同じ音声）を再生します。
+  音量は再生のたびにコマンドへ渡すので、スピーカー本体や、ほかの音の音量は変わりません。
+- **MP3ではなくWAVを使う理由**：`pw-play` がMP3を再生できるかを確認できていないためです。MP3を直接鳴らしたい場合は、
+  `sudo apt install mpg123` のあと、`voice.command` を `["mpg123", "-q", "{file}"]` にして `file` をMP3にします
+  （この場合、音量の指定は効きません）。
+
+**初回の準備（ラズパイ側、一度だけ）**
+```bash
+bluetoothctl
+  power on
+  agent on
+  scan on                  # スピーカーをペアリングモードにして、一覧に出るMACアドレスを確認する
+  pair AA:BB:CC:DD:EE:FF   # 自分のスピーカーのアドレスに置き換える
+  trust AA:BB:CC:DD:EE:FF  # 次回から自動で接続させる
+  connect AA:BB:CC:DD:EE:FF
+  quit
+wpctl status               # Audio の Sinks にスピーカーが出ること。* が付いているのが既定の出力先
+wpctl set-default <スピーカーのID>   # スピーカーが既定になっていないとき
+pw-play --volume 0.5 assets/voice/refill.wav   # 鳴ることを確認する
+```
+
+- **サービス（systemd）から鳴らす**には、`XDG_RUNTIME_DIR` の設定と `loginctl enable-linger`（上の「systemdサービスとして常駐させる」）が必要です。
+- スピーカーの電源が切れていたり、圏外のときは、音が出ません。**エラーがスマホ画面とログに出ます**（検知・PLC出力・報知器は止まりません）。
+- 無音が続くと自動で切断される機種があります（機種による。確認できていません）。切れたときは、再接続を待つか、スピーカーの電源を入れ直してください。
+- この環境（開発用）には Bluetooth と PipeWire がなく、**実機のBluetooth再生・自動再接続は確認できていません。**
+
 ### 音声を差し替える
 
-SDカードの `001.MP3` を、同じ名前で入れ替えます。条件は **MPEG-1 Layer III、32または64kbps、MP3タグ（ID3等）なし** です
+報知器：SDカードの `001.MP3` を、同じ名前で入れ替えます。スピーカー：`assets/voice/refill.wav` を入れ替えます
+（`python scripts/make_bsv_sd.py` を既定で実行すると、両方を同じ音声で作り直します）。条件は **MPEG-1 Layer III、32または64kbps、MP3タグ（ID3等）なし** です
 （BSV-24□□は全体で508KBまで）。読み上げ文を変えて作り直す場合は、パソコンで `pip install pyopenjtalk`（と `ffmpeg`）のあと
 `python scripts/make_bsv_sd.py "文章" 出力フォルダ` を実行します。
 同梱の音声は読み上げソフト（Open JTalk）で作ったもので、**サンプリング周波数は44.1kHzにしています（説明書に指定がなく、実機の再生は未確認）。
@@ -459,7 +496,9 @@ SDカードの `001.MP3` を、同じ名前で入れ替えます。条件は **M
 
 ```bash
 # User= を自分のユーザー名に置き換えて登録する（rootでは動かさない）
-sed "s/^User=.*/User=$USER/" systemd/capper-monitor.service | sudo tee /etc/systemd/system/capper-monitor.service
+sudo loginctl enable-linger $USER   # ログインしていなくても、Bluetoothスピーカー用の音声サーバーを動かす（一度だけ）
+sed -e "s/^User=.*/User=$USER/" -e "s#^Environment=XDG_RUNTIME_DIR=.*#Environment=XDG_RUNTIME_DIR=/run/user/$(id -u)#" \
+  systemd/capper-monitor.service | sudo tee /etc/systemd/system/capper-monitor.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now capper-monitor
 sudo systemctl status capper-monitor
