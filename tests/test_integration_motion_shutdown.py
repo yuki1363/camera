@@ -473,3 +473,57 @@ def test_voice_output_and_volume_are_saved_and_survive_a_restart(tmp_path):
         app.gpio.close()
     saved = load_config(tmp_path / "config.yaml").voice
     assert (saved.output, saved.volume) == ("both", 55)
+
+
+# --- 時間帯による制限を、アプリ全体で確認する（金曜の夕方〜月曜の朝） ---
+
+def make_scheduled_voice_app(tmp_path, start):
+    ManualTimer.instances = []
+    yaml_text = COLOR_YAML.replace(
+        "web:\n  enabled: true",
+        "voice:\n  enabled: true\n  repeat_interval_s: 30\n  schedule:\n    enabled: true\nweb:\n  enabled: true",
+    ).replace("gpio:\n  pin_factory: mock", "gpio:\n  pin_factory: mock\n  voice_output:\n    pin: 24")
+    app, path = make_app(tmp_path, yaml_text)
+    clock = {"now": start}
+    app.voice._clock = lambda: clock["now"]
+    app.voice._bsv._timer_factory = ManualTimer
+    return app, app.gpio.voice_output._device.pin, clock
+
+
+def test_app_stops_after_three_plays_at_night_and_stays_silent_on_the_weekend(tmp_path):
+    from datetime import datetime as _dt
+
+    app, pin, clock = make_scheduled_voice_app(tmp_path, _dt(2026, 12, 31, 16, 0))  # 木曜 16:00
+    try:
+        setup_tape(app)
+        t = [0.0]
+
+        def frame_at(when, frame):
+            clock["now"] = when
+            t[0] += 31.0
+            if app.voice._next_play_at is not None:
+                app.voice._next_play_at = 0.0  # 30秒待つ代わりに、次の再生時刻を過ぎた扱いにする
+            app._process_frame(frame)
+            finish_pulse()
+
+        # 木曜 16:00 に赤が出る → 日中なので鳴る
+        frame_at(_dt(2026, 12, 31, 16, 0), red_tape_frame())
+        assert pulses(pin) == 1
+        # 17:00 を過ぎる → そこから3回で止まる
+        for _ in range(8):
+            frame_at(_dt(2026, 12, 31, 17, 30), red_tape_frame())
+        assert pulses(pin) == 1 + 3
+        app._publish(red_tape_frame(), "t")
+        status = app.frame_buffer.get_status()
+        assert (status["voice_schedule_mode"], status["voice_plays_left"]) == ("limited", 0)
+        # 土曜 → 鳴らさない
+        for _ in range(4):
+            frame_at(_dt(2027, 1, 2, 12, 0), red_tape_frame())
+        assert pulses(pin) == 4
+        app._publish(red_tape_frame(), "t")
+        assert app.frame_buffer.get_status()["voice_schedule_mode"] == "silent"
+        # 月曜 8:00 → 赤が見えたままならすぐ鳴る
+        frame_at(_dt(2027, 1, 4, 8, 0), red_tape_frame())
+        assert pulses(pin) == 5
+    finally:
+        app.gpio.close()

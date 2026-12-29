@@ -381,6 +381,56 @@ class WebConfig:
             raise ConfigError("web.jpeg_quality は1〜100の範囲で指定してください")
 
 
+def _parse_hhmm(value, name: str):
+    from datetime import time as dtime
+
+    # 引用符なしの 17:00 は YAML 1.1 では 60進数の整数（17*60=1020）として読まれるので、分として受け付ける
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value)
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 24 * 60:
+        return dtime(value // 60, value % 60)
+    try:
+        hour, minute = str(value).split(":")
+        return dtime(int(hour), int(minute))
+    except (ValueError, TypeError):
+        raise ConfigError(f'{name} は "HH:MM" の形式（例: "17:00"）で指定してください: {value!r}') from None
+
+
+@dataclass(frozen=True)
+class VoiceScheduleConfig:
+    """時刻と曜日による、音声の鳴らし方の制限（enabled: false なら制限しない）。
+
+    平日 day_start〜day_end は繰り返す。day_end〜翌day_start は、1回の減少につき after_hours_max_plays 回で止める
+    （0なら鳴らさない）。weekend_silent のとき、土曜0:00〜月曜day_start は鳴らさない。
+    """
+
+    enabled: bool = False
+    day_start: str = "08:00"
+    day_end: str = "17:00"
+    after_hours_max_plays: int = 3
+    weekend_silent: bool = True
+
+    def validate(self) -> None:
+        if not self.enabled:
+            return
+        start = _parse_hhmm(self.day_start, "voice.schedule.day_start")
+        end = _parse_hhmm(self.day_end, "voice.schedule.day_end")
+        if not start < end:
+            raise ConfigError("voice.schedule.day_start は day_end より前の時刻にしてください")
+        if self.after_hours_max_plays < 0:
+            raise ConfigError("voice.schedule.after_hours_max_plays は0以上で指定してください")
+
+    def build(self):
+        from capper_monitor.notify.voice import VoiceSchedule
+
+        return VoiceSchedule(
+            _parse_hhmm(self.day_start, "voice.schedule.day_start"),
+            _parse_hhmm(self.day_end, "voice.schedule.day_end"),
+            self.after_hours_max_plays,
+            self.weekend_silent,
+        )
+
+
 @dataclass(frozen=True)
 class VoiceConfig:
     """キャップ減少を音声で知らせる設定。
@@ -399,10 +449,12 @@ class VoiceConfig:
     volume: int = 80
     file: str = "assets/voice/refill.wav"
     command: tuple = ("pw-play", "--volume", "{volume}", "{file}")
+    schedule: VoiceScheduleConfig = field(default_factory=VoiceScheduleConfig)
 
     def validate(self) -> None:
         if not self.enabled:
             return
+        self.schedule.validate()
         if self.output not in ("bsv", "speaker", "both", "off"):
             raise ConfigError(f"voice.output は bsv / speaker / both / off のどれかで指定してください: {self.output!r}")
         if self.repeat_interval_s < 1:
@@ -701,6 +753,7 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
     command = voice_raw.get("command", ["pw-play", "--volume", "{volume}", "{file}"])
     if not isinstance(command, (list, tuple)):
         raise ConfigError("voice.command はリストで指定してください（例: [\"pw-play\", \"{file}\"]）")
+    schedule_raw = _as_dict(voice_raw.get("schedule", {}), "voice.schedule")
     voice = VoiceConfig(
         enabled=bool(voice_raw.get("enabled", False)),
         output=str(voice_raw.get("output", "bsv")),
@@ -709,6 +762,13 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
         volume=int(voice_raw.get("volume", 80)),
         file=_resolve_voice_file(voice_raw.get("file", "assets/voice/refill.wav"), base_dir),
         command=tuple(command),
+        schedule=VoiceScheduleConfig(
+            enabled=bool(schedule_raw.get("enabled", False)),
+            day_start=str(schedule_raw.get("day_start", "08:00")),
+            day_end=str(schedule_raw.get("day_end", "17:00")),
+            after_hours_max_plays=int(schedule_raw.get("after_hours_max_plays", 3)),
+            weekend_silent=bool(schedule_raw.get("weekend_silent", True)),
+        ),
     )
 
     return AppConfig(

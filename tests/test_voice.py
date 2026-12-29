@@ -1,8 +1,9 @@
 import threading
+from datetime import datetime, time as dtime, timedelta
 
 import pytest
 
-from capper_monitor.notify.voice import BsvPulsePlayer, SpeakerPlayer, VoiceNotifier
+from capper_monitor.notify.voice import BsvPulsePlayer, SpeakerPlayer, VoiceNotifier, VoiceSchedule
 
 
 class FakeOutput:
@@ -333,3 +334,155 @@ def test_close_terminates_a_running_sound():
     n.update("steady", False, 0.0)
     n.close()
     assert popen.procs[0].returncode == -15
+
+
+# --- 時刻・曜日による制限（夜間は3回で止める／休日は鳴らさない） ---
+
+# 2026-12-28 は月曜。1月以降の日付を使う（時計が合っているとみなされる）
+MON, TUE, WED, THU, FRI, SAT, SUN = (datetime(2026, 12, 28) + timedelta(days=i) for i in range(7))
+assert MON.weekday() == 0 and SUN.weekday() == 6
+
+
+def at(day, hour, minute=0):
+    return day.replace(hour=hour, minute=minute)
+
+
+class FakeWallClock:
+    def __init__(self, now):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def make_scheduled(start_at, max_plays=3, weekend_silent=True, interval=30.0):
+    ManualTimer.instances = []
+    out = FakeOutput()
+    clock = FakeWallClock(start_at)
+    schedule = VoiceSchedule(dtime(8, 0), dtime(17, 0), max_plays, weekend_silent)
+    notifier = VoiceNotifier(
+        BsvPulsePlayer(out, 0.3, timer_factory=ManualTimer), None, interval, output="bsv",
+        schedule=schedule, clock=clock,
+    )
+    return notifier, out, clock
+
+
+def tick(notifier, clock, minutes_from_now, state="steady", reset=False, t0=[0.0]):
+    """壁時計（曜日・時刻）を指定して、減少中のまま update を1回呼ぶ。monotonic は30秒ずつ進める。"""
+    clock.now = minutes_from_now
+    t0[0] += 30.0
+    notifier.update(state, reset, t0[0])
+    end_pulse()
+
+
+@pytest.mark.parametrize(
+    "when,expected",
+    [
+        (at(WED, 12), "unlimited"),
+        (at(WED, 8, 0), "unlimited"),
+        (at(WED, 16, 59), "unlimited"),
+        (at(WED, 17, 0), "limited"),
+        (at(WED, 23, 59), "limited"),
+        (at(TUE, 6), "limited"),
+        (at(FRI, 17, 1), "limited"),
+        (at(SAT, 0, 0), "silent"),
+        (at(SAT, 12), "silent"),
+        (at(SUN, 23, 59), "silent"),
+        (at(MON, 7, 59), "silent"),
+        (at(MON, 8, 0), "unlimited"),
+    ],
+)
+def test_schedule_modes(when, expected):
+    assert VoiceSchedule(dtime(8, 0), dtime(17, 0), 3, True).mode(when) == expected
+
+
+def test_weekend_is_treated_like_a_weekday_when_weekend_silent_is_off():
+    schedule = VoiceSchedule(dtime(8, 0), dtime(17, 0), 3, False)
+    assert schedule.mode(at(SAT, 12)) == "unlimited"
+    assert schedule.mode(at(SUN, 20)) == "limited"
+    assert schedule.mode(at(MON, 3)) == "limited"
+
+
+def test_untrusted_clock_is_treated_as_limited():
+    schedule = VoiceSchedule(dtime(8, 0), dtime(17, 0), 3, True)
+    assert schedule.mode(datetime(1970, 1, 1, 12, 0)) == "limited"
+    assert schedule.mode(datetime(2025, 6, 4, 12, 0)) == "limited"
+
+
+def test_daytime_repeats_for_as_long_as_the_decrease_lasts():
+    n, out, clock = make_scheduled(at(WED, 9))
+    for minute in range(0, 120):
+        tick(n, clock, at(WED, 9) + timedelta(minutes=minute))
+    assert out.pulses == 120  # 30秒ごと（monotonic）に毎回鳴る
+
+
+def test_after_17_it_stops_after_three_plays_until_the_red_disappears():
+    n, out, clock = make_scheduled(at(WED, 17, 5))
+    for _ in range(10):
+        tick(n, clock, at(WED, 17, 5))
+    assert out.pulses == 3
+    assert n.plays_left == 0
+    tick(n, clock, at(WED, 17, 20), state="normal")  # 赤が消えた
+    tick(n, clock, at(WED, 17, 30))                  # 次の減少
+    assert out.pulses == 4  # また鳴り始め、3回数え直し
+    assert n.plays_left == 2
+
+
+def test_plays_before_17_are_not_counted_and_the_three_start_at_17():
+    n, out, clock = make_scheduled(at(WED, 15))
+    for _ in range(4):
+        tick(n, clock, at(WED, 16, 50))
+    assert out.pulses == 4  # 17:00 前は制限なし
+    for _ in range(6):
+        tick(n, clock, at(WED, 17, 0))
+    assert out.pulses == 4 + 3  # 17:00 から3回だけ
+
+
+def test_friday_evening_through_monday_morning():
+    n, out, clock = make_scheduled(at(FRI, 16, 0))
+    for _ in range(3):
+        tick(n, clock, at(FRI, 16, 59))
+    assert out.pulses == 3
+    for _ in range(6):
+        tick(n, clock, at(FRI, 17, 0))
+    assert out.pulses == 6  # 金曜17:00から3回で止まる
+    for when in (at(SAT, 0, 0), at(SAT, 12), at(SUN, 12), at(SUN, 23, 59), at(MON, 0, 0), at(MON, 7, 59)):
+        tick(n, clock, when)
+    assert out.pulses == 6  # 土日・月曜の朝8時前は鳴らさない
+    tick(n, clock, at(MON, 8, 0))
+    assert out.pulses == 7  # 月曜8:00、赤が見えたままならすぐ鳴る
+    assert n.schedule_mode == "unlimited" and n.plays_left is None
+    for _ in range(4):
+        tick(n, clock, at(MON, 8, 5))
+    assert out.pulses == 11  # 日中なので、繰り返す
+
+
+def test_reset_mute_still_works_in_every_mode():
+    n, out, clock = make_scheduled(at(WED, 9))
+    tick(n, clock, at(WED, 9))
+    tick(n, clock, at(WED, 9), state="normal", reset=True)  # 日中にリセット
+    for _ in range(4):
+        tick(n, clock, at(WED, 9, 30))
+    assert out.pulses == 1 and n.muted is True
+
+
+def test_test_play_ignores_the_schedule():
+    n, out, clock = make_scheduled(at(SAT, 12))
+    assert n.schedule_mode == "silent"
+    assert n.play(0.0) is True and out.pulses == 1
+
+
+def test_zero_after_hours_plays_means_silent_at_night():
+    n, out, clock = make_scheduled(at(WED, 20), max_plays=0)
+    for _ in range(3):
+        tick(n, clock, at(WED, 20))
+    assert out.pulses == 0 and n.plays_left == 0
+
+
+def test_without_a_schedule_nothing_changes():
+    n, out, _ = make()
+    assert n.schedule_mode is None and n.plays_left is None
+    for t in range(0, 100, 30):
+        n.update("steady", False, float(t))
+        end_pulse()
+    assert out.pulses == 4

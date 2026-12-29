@@ -112,7 +112,12 @@ class App:
                 else None
             )
             self.voice = VoiceNotifier(
-                bsv, SpeakerPlayer(v.command, v.file), v.repeat_interval_s, output=v.output, volume=v.volume
+                bsv,
+                SpeakerPlayer(v.command, v.file),
+                v.repeat_interval_s,
+                output=v.output,
+                volume=v.volume,
+                schedule=v.schedule.build() if v.schedule.enabled else None,
             )
         sf = config.detection.score_filter
         self.score_filter = ScoreFilter(sf.window_frames, sf.release_ratio)
@@ -319,6 +324,8 @@ class App:
             voice_volume=self.voice.volume if self.voice is not None else None,
             voice_bsv_available=self.voice.bsv_available if self.voice is not None else False,
             voice_error=self.voice.last_error if self.voice is not None else None,
+            voice_schedule_mode=self.voice.schedule_mode if self.voice is not None else None,
+            voice_plays_left=self.voice.plays_left if self.voice is not None else None,
             roi={"x": cfg.roi.x, "y": cfg.roi.y, "w": cfg.roi.w, "h": cfg.roi.h},
             color_hsv=list(self.detector.hsv_range[0]) + list(self.detector.hsv_range[1])
             if isinstance(self.detector, ColorMaskDetector)

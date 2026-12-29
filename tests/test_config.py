@@ -385,3 +385,68 @@ def test_voice_output_pin_must_not_collide_with_other_pins(tmp_path):
         load_config(path)
 
 
+
+
+# --- 音声の時間帯による制限 ---
+
+def test_voice_schedule_is_enabled_in_the_template():
+    schedule = load_config(DEFAULT_CONFIG_PATH).voice.schedule
+    assert schedule.enabled is True
+    assert (schedule.day_start, schedule.day_end) == ("08:00", "17:00")
+    assert schedule.after_hours_max_plays == 3 and schedule.weekend_silent is True
+    built = schedule.build()
+    assert (built.day_start.hour, built.day_end.hour, built.max_plays) == (8, 17, 3)
+
+
+def test_voice_schedule_is_off_by_default_in_code(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("voice:\n  enabled: true\n  output: speaker\n", encoding="utf-8")
+    assert load_config(path).voice.schedule.enabled is False
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'day_start: "8am"',
+        'day_end: "25:00"',
+        'day_start: "17:00"\n      day_end: "08:00"',
+        'day_start: "08:00"\n      day_end: "08:00"',
+        "after_hours_max_plays: -1",
+    ],
+)
+def test_invalid_voice_schedule_raises(tmp_path, body):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        f"voice:\n  enabled: true\n  output: speaker\n  schedule:\n    enabled: true\n      {body}\n".replace(
+            "\n      ", "\n    "
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+def test_voice_schedule_values_are_loaded(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "voice:\n  enabled: true\n  output: speaker\n  schedule:\n    enabled: true\n"
+        '    day_start: "07:30"\n    day_end: "18:15"\n    after_hours_max_plays: 5\n    weekend_silent: false\n',
+        encoding="utf-8",
+    )
+    schedule = load_config(path).voice.schedule
+    built = schedule.build()
+    assert (built.day_start.minute, built.day_end.hour, built.day_end.minute) == (30, 18, 15)
+    assert built.max_plays == 5 and built.weekend_silent is False
+
+
+def test_unquoted_schedule_times_are_read_as_minutes():
+    """引用符なしの 17:00 は YAML では 1020 になるので、時刻として受け付ける。"""
+    from capper_monitor.config import VoiceScheduleConfig
+
+    cfg = VoiceScheduleConfig(enabled=True, day_start=480, day_end=1020)
+    cfg.validate()
+    schedule = cfg.build()
+    from datetime import datetime
+
+    assert schedule.mode(datetime(2026, 12, 30, 16, 59)) == "unlimited"
+    assert schedule.mode(datetime(2026, 12, 30, 17, 0)) == "limited"

@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import subprocess
 import threading
+from datetime import datetime, time as dtime
 from typing import Callable, Optional, Sequence
 
 logger = logging.getLogger(__name__)
@@ -11,6 +12,42 @@ _ACTIVE_STATES = ("steady", "blink")
 _ERROR_LOG_INTERVAL_S = 30.0
 
 OUTPUTS = ("bsv", "speaker", "both", "off")
+
+# 現在時刻がこれより前なら、時計が合っていない（RTC未設定でネットにも未接続）とみなす
+_CLOCK_VALID_FROM = datetime(2026, 1, 1)
+
+
+class VoiceSchedule:
+    """時刻と曜日で、音声の鳴らし方を3つのモードに分ける（純粋なロジック）。
+
+    unlimited  平日の day_start〜day_end：赤が見えている間は、繰り返す
+    limited    それ以外（夜間：day_end〜翌day_start）：1回の減少につき max_plays 回で止める
+    silent     土曜0:00〜月曜day_start（weekend_silent のとき）：鳴らさない
+               月曜の0:00〜day_start も silent にして、無人の夜中に鳴るのを避ける
+
+    時計が信用できないときは limited（安全側）。
+    """
+
+    def __init__(self, day_start: dtime, day_end: dtime, max_plays: int, weekend_silent: bool):
+        self.day_start = day_start
+        self.day_end = day_end
+        self.max_plays = max_plays
+        self.weekend_silent = weekend_silent
+        self._warned_clock = False
+
+    def mode(self, now: datetime) -> str:
+        if now < _CLOCK_VALID_FROM:
+            if not self._warned_clock:
+                self._warned_clock = True
+                logger.warning("時計が合っていないようです（%s）。夜間と同じ扱い（回数を制限）にします", now)
+            return "limited"
+        weekday = now.weekday()  # 月=0 … 日=6
+        t = now.time()
+        if self.weekend_silent and (weekday in (5, 6) or (weekday == 0 and t < self.day_start)):
+            return "silent"
+        if self.day_start <= t < self.day_end:
+            return "unlimited"
+        return "limited"
 
 
 class BsvPulsePlayer:
@@ -167,9 +204,15 @@ class VoiceNotifier:
         repeat_interval_s: float,
         output: str = "bsv",
         volume: float = 80.0,
+        schedule: Optional[VoiceSchedule] = None,
+        clock: Callable[[], datetime] = datetime.now,
     ):
         self._bsv = bsv
         self._speaker = speaker
+        self._schedule = schedule
+        self._clock = clock
+        self._mode = "unlimited"
+        self._plays = 0  # 今のモードで、この減少のあいだに鳴らした回数
         self._repeat_interval_s = repeat_interval_s
         self._output = "off"
         self.volume = volume
@@ -193,6 +236,18 @@ class VoiceNotifier:
     @property
     def last_error(self) -> Optional[str]:
         return self._speaker.last_error if self._speaker is not None else None
+
+    @property
+    def schedule_mode(self) -> Optional[str]:
+        """今の時刻のモード（unlimited / limited / silent）。時間による制限がなければ None。"""
+        return self._schedule.mode(self._clock()) if self._schedule is not None else None
+
+    @property
+    def plays_left(self) -> Optional[int]:
+        """limited のとき、この減少であと何回鳴るか。それ以外は None。"""
+        if self._schedule is None or self.schedule_mode != "limited":
+            return None
+        return max(0, self._schedule.max_plays - self._plays)
 
     def set_output(self, output: str) -> None:
         if output not in OUTPUTS:
@@ -222,11 +277,25 @@ class VoiceNotifier:
         if not active:
             self._muted = False
             self._next_play_at = None
+            self._plays = 0
             return
         if self._muted:
             return
+
+        mode = self._schedule.mode(self._clock()) if self._schedule is not None else "unlimited"
+        if mode != self._mode:
+            if self._mode == "silent":
+                self._next_play_at = None  # 休日が明けたら、すぐ鳴らせるようにする
+            self._plays = 0
+            self._mode = mode
+        if mode == "silent":
+            self._next_play_at = None
+            return
+        if mode == "limited" and self._plays >= self._schedule.max_plays:
+            return  # 夜間の上限に達した。赤が消えるまで鳴らさない
         if self._next_play_at is None or now >= self._next_play_at:
             self._next_play_at = now + self._repeat_interval_s
+            self._plays += 1
             self.play(now)
 
     def play(self, now: Optional[float] = None) -> bool:

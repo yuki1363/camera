@@ -359,6 +359,9 @@ async function pollStatus() {
         }
       }
       const parts = [s.voice_muted ? '状態: リセットで停止中（この減少が終わるまで鳴りません）' : '状態: 有効'];
+      if (s.voice_schedule_mode === 'silent') parts.push('今は休日: 鳴りません');
+      else if (s.voice_schedule_mode === 'limited') parts.push('今は夜間: 1回の減少につき回数を制限（あと' + s.voice_plays_left + '回）');
+      else if (s.voice_schedule_mode === 'unlimited') parts.push('今は日中: 赤が見えている間は繰り返します');
       if (s.voice_error) parts.push('スピーカーのエラー: ' + s.voice_error);
       document.getElementById('voice-info').textContent = parts.join(' / ');
     }
