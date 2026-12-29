@@ -486,3 +486,10 @@ def test_without_a_schedule_nothing_changes():
         n.update("steady", False, float(t))
         end_pulse()
     assert out.pulses == 4
+
+
+def test_monday_silence_lasts_until_weekend_end():
+    schedule = VoiceSchedule(dtime(8, 0), dtime(17, 0), 3, True, dtime(8, 40))
+    assert schedule.mode(at(MON, 8, 39)) == "silent"
+    assert schedule.mode(at(MON, 8, 40)) == "unlimited"
+    assert schedule.mode(at(SAT, 12)) == "silent"

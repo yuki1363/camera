@@ -409,12 +409,14 @@ class VoiceScheduleConfig:
     day_end: str = "17:00"
     after_hours_max_plays: int = 3
     weekend_silent: bool = True
+    weekend_end: str = "08:40"  # 月曜のこの時刻まで鳴らさない
 
     def validate(self) -> None:
         if not self.enabled:
             return
         start = _parse_hhmm(self.day_start, "voice.schedule.day_start")
         end = _parse_hhmm(self.day_end, "voice.schedule.day_end")
+        _parse_hhmm(self.weekend_end, "voice.schedule.weekend_end")
         if not start < end:
             raise ConfigError("voice.schedule.day_start は day_end より前の時刻にしてください")
         if self.after_hours_max_plays < 0:
@@ -428,6 +430,7 @@ class VoiceScheduleConfig:
             _parse_hhmm(self.day_end, "voice.schedule.day_end"),
             self.after_hours_max_plays,
             self.weekend_silent,
+            _parse_hhmm(self.weekend_end, "voice.schedule.weekend_end"),
         )
 
 
@@ -768,6 +771,7 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
             day_end=str(schedule_raw.get("day_end", "17:00")),
             after_hours_max_plays=int(schedule_raw.get("after_hours_max_plays", 3)),
             weekend_silent=bool(schedule_raw.get("weekend_silent", True)),
+            weekend_end=str(schedule_raw.get("weekend_end", "08:40")),
         ),
     )
 

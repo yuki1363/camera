@@ -195,6 +195,7 @@ voice:
     day_start: "08:00"         # 平日のこの時刻〜day_end は、赤が見えている間、繰り返す
     day_end: "17:00"
     after_hours_max_plays: 3   # day_end〜翌day_start は、1回の減少につきこの回数で止める（0なら鳴らさない）
+    weekend_end: "08:40"       # 月曜のこの時刻まで鳴らさない（この時刻から日中の動きに戻る）
     weekend_silent: true       # 土曜0:00〜月曜day_start は鳴らさない（月曜の朝、出社時刻から再開）
 
 web:

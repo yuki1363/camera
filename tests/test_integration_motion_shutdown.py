@@ -523,7 +523,7 @@ def test_app_stops_after_three_plays_at_night_and_stays_silent_on_the_weekend(tm
         app._publish(red_tape_frame(), "t")
         assert app.frame_buffer.get_status()["voice_schedule_mode"] == "silent"
         # 月曜 8:00 → 赤が見えたままならすぐ鳴る
-        frame_at(_dt(2027, 1, 4, 8, 0), red_tape_frame())
+        frame_at(_dt(2027, 1, 4, 8, 40), red_tape_frame())
         assert pulses(pin) == 5
     finally:
         app.gpio.close()

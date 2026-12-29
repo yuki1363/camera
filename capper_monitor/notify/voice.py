@@ -22,17 +22,19 @@ class VoiceSchedule:
 
     unlimited  平日の day_start〜day_end：赤が見えている間は、繰り返す
     limited    それ以外（夜間：day_end〜翌day_start）：1回の減少につき max_plays 回で止める
-    silent     土曜0:00〜月曜day_start（weekend_silent のとき）：鳴らさない
+    silent     土曜0:00〜月曜weekend_end（weekend_silent のとき）：鳴らさない
                月曜の0:00〜day_start も silent にして、無人の夜中に鳴るのを避ける
 
     時計が信用できないときは limited（安全側）。
     """
 
-    def __init__(self, day_start: dtime, day_end: dtime, max_plays: int, weekend_silent: bool):
+    def __init__(self, day_start: dtime, day_end: dtime, max_plays: int, weekend_silent: bool,
+                 weekend_end: Optional[dtime] = None):
         self.day_start = day_start
         self.day_end = day_end
         self.max_plays = max_plays
         self.weekend_silent = weekend_silent
+        self.weekend_end = weekend_end if weekend_end is not None else day_start  # 月曜のこの時刻まで無音
         self._warned_clock = False
 
     def mode(self, now: datetime) -> str:
@@ -43,7 +45,7 @@ class VoiceSchedule:
             return "limited"
         weekday = now.weekday()  # 月=0 … 日=6
         t = now.time()
-        if self.weekend_silent and (weekday in (5, 6) or (weekday == 0 and t < self.day_start)):
+        if self.weekend_silent and (weekday in (5, 6) or (weekday == 0 and t < self.weekend_end)):
             return "silent"
         if self.day_start <= t < self.day_end:
             return "unlimited"
