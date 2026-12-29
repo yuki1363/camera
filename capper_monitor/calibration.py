@@ -72,6 +72,7 @@ def save_calibration(
     motion_ratio: Optional[float] = None,
     color_hsv=None,
     voice=None,
+    voice_schedule: Optional[Dict[str, object]] = None,
 ) -> None:
     """ROIと各方式のしきい値、補充の動き検知（範囲・しきい値）だけを書き換える。
     コメントや他の設定値はそのまま残す。"""
@@ -96,6 +97,14 @@ def save_calibration(
         voice_map = data.setdefault("voice", {})
         voice_map["output"] = voice_output
         voice_map["volume"] = int(voice_volume)
+
+    if voice_schedule is not None:
+        from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+        schedule_map = data.setdefault("voice", {}).setdefault("schedule", {})
+        for key, value in voice_schedule.items():
+            # 17:00 は引用符なしだと YAML では整数になるので、時刻は必ず引用符つきで書く
+            schedule_map[key] = DoubleQuotedScalarString(value) if key in ("day_start", "day_end", "weekend_end") else value
 
     if color_hsv is not None:
         lower, upper = color_hsv

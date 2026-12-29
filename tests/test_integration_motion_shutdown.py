@@ -527,3 +527,82 @@ def test_app_stops_after_three_plays_at_night_and_stays_silent_on_the_weekend(tm
         assert pulses(pin) == 5
     finally:
         app.gpio.close()
+
+
+# --- スマホの「鳴らす時間帯」ページ ---
+
+def test_schedule_page_saves_to_config_and_applies_immediately(tmp_path):
+    from datetime import datetime as _dt
+
+    app, pin, clock = make_scheduled_voice_app(tmp_path, _dt(2026, 12, 30, 19, 0))  # 水曜 19:00
+    try:
+        path = tmp_path / "config.yaml"
+        got = app._handle_command("get_schedule", make_frame())
+        assert got["schedule"]["day_end"] == "17:00" and got["schedule"]["weekend_end"] == "08:40"
+        assert app.voice._schedule.mode(clock["now"]) == "limited"
+
+        app._handle_command(
+            "set_schedule", make_frame(), enabled=True, day_start="08:00", day_end="21:00",
+            after_hours_max_plays=5, weekend_silent=False, weekend_end="08:40",
+        )
+        # すぐ反映（19:00 は日中扱いに、土日も制限なし）
+        assert app.voice._schedule.mode(clock["now"]) == "unlimited"
+        assert app.voice._schedule.max_plays == 5
+        # 設定ファイルに、時刻は引用符つきで書かれ、再読み込みしても同じ
+        text = path.read_text(encoding="utf-8")
+        assert 'day_end: "21:00"' in text
+        reloaded = load_config(path).voice.schedule
+        assert (reloaded.day_end, reloaded.after_hours_max_plays, reloaded.weekend_silent) == ("21:00", 5, False)
+
+        # 無効にして保存 → 制限なし
+        app._handle_command(
+            "set_schedule", make_frame(), enabled=False, day_start="08:00", day_end="21:00",
+            after_hours_max_plays=5, weekend_silent=False, weekend_end="08:40",
+        )
+        assert app.voice._schedule is None
+        assert app.voice.schedule_mode is None or app.voice.schedule_mode == "unlimited"
+    finally:
+        app.close() if hasattr(app, "close") else None
+
+
+def test_schedule_page_rejects_bad_values_and_keeps_the_old_setting(tmp_path):
+    import pytest as _pytest
+    from datetime import datetime as _dt
+    from capper_monitor.calibration import CalibrationError
+
+    app, pin, clock = make_scheduled_voice_app(tmp_path, _dt(2026, 12, 30, 19, 0))
+    try:
+        before = (tmp_path / "config.yaml").read_text(encoding="utf-8")
+        for bad in (
+            dict(day_start="18:00", day_end="17:00"),
+            dict(day_start="abc", day_end="17:00"),
+            dict(day_start="08:00", day_end="17:00", after_hours_max_plays=-1),
+        ):
+            args = dict(enabled=True, day_start="08:00", day_end="17:00", after_hours_max_plays=3,
+                        weekend_silent=True, weekend_end="08:40")
+            args.update(bad)
+            with _pytest.raises(CalibrationError):
+                app._handle_command("set_schedule", make_frame(), **args)
+        assert (tmp_path / "config.yaml").read_text(encoding="utf-8") == before
+        assert app.voice._schedule.max_plays == 3
+    finally:
+        app.close() if hasattr(app, "close") else None
+
+
+def test_schedule_web_routes(tmp_path):
+    from capper_monitor.calibration import CommandQueue
+    from capper_monitor.config import WebConfig
+    from capper_monitor.web.frame_buffer import FrameBuffer
+    from capper_monitor.web.server import create_app
+
+    web = create_app(FrameBuffer(), WebConfig(calibration_enabled=True), commands=CommandQueue())
+    client = web.test_client()
+    page = client.get("/schedule")
+    assert page.status_code == 200 and "鳴らす時間帯".encode() in page.data
+    # 不正な型は、コマンドを出す前に400
+    bad = client.post("/api/schedule", json={"enabled": "yes"})
+    assert bad.status_code == 400
+    # 調整機能が無効ならページは使えない表示
+    off = create_app(FrameBuffer(), WebConfig(calibration_enabled=False), commands=CommandQueue()).test_client()
+    assert "無効".encode() in off.get("/schedule").data
+    assert off.get("/api/schedule").status_code == 403

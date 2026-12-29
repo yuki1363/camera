@@ -105,6 +105,7 @@ class App:
         self._show_mask = False
         v = config.voice
         self.voice: Optional[VoiceNotifier] = None
+        self._schedule_cfg = v.schedule
         if v.enabled:
             bsv = (
                 BsvPulsePlayer(self.gpio.voice_output, v.pulse_ms / 1000.0)
@@ -369,6 +370,8 @@ class App:
             "toggle_mask": self._cmd_toggle_mask,
             "voice_test": self._cmd_voice_test,
             "set_voice": self._cmd_set_voice,
+            "get_schedule": self._cmd_get_schedule,
+            "set_schedule": self._cmd_set_schedule,
             "capture_baseline": self._cmd_capture_baseline,
             "capture_alignment": self._cmd_capture_alignment,
             "save": self._cmd_save,
@@ -438,6 +441,63 @@ class App:
         return {
             "message": f"鳴らす先を「{labels[output]}」、スピーカーの音量を {float(volume):g}% にしました。「保存」で確定してください。"
         }
+
+    def _cmd_get_schedule(self, frame: np.ndarray) -> dict:
+        c = self._schedule_cfg
+        return {
+            "voice_enabled": self.voice is not None,
+            "schedule": {
+                "enabled": c.enabled,
+                "day_start": _hhmm_text(c.day_start),
+                "day_end": _hhmm_text(c.day_end),
+                "after_hours_max_plays": c.after_hours_max_plays,
+                "weekend_silent": c.weekend_silent,
+                "weekend_end": _hhmm_text(c.weekend_end),
+            },
+        }
+
+    def _cmd_set_schedule(
+        self,
+        frame: np.ndarray,
+        enabled: bool,
+        day_start: str,
+        day_end: str,
+        after_hours_max_plays: int,
+        weekend_silent: bool,
+        weekend_end: str,
+    ) -> dict:
+        if self.voice is None:
+            raise CalibrationError("音声が無効です（voice.enabled: false）")
+        try:
+            candidate = replace(
+                self._schedule_cfg,
+                enabled=bool(enabled),
+                day_start=_hhmm_text(day_start),
+                day_end=_hhmm_text(day_end),
+                after_hours_max_plays=int(after_hours_max_plays),
+                weekend_silent=bool(weekend_silent),
+                weekend_end=_hhmm_text(weekend_end),
+            )
+            replace(candidate, enabled=True).validate()  # 無効のまま保存する場合も、値は検証する
+        except ConfigError as exc:
+            raise CalibrationError(str(exc)) from exc
+        if self._config_path is None:
+            raise CalibrationError("設定ファイルの場所が分からないため保存できません")
+        save_calibration(
+            self._config_path,
+            voice_schedule={
+                "enabled": candidate.enabled,
+                "day_start": candidate.day_start,
+                "day_end": candidate.day_end,
+                "after_hours_max_plays": candidate.after_hours_max_plays,
+                "weekend_silent": candidate.weekend_silent,
+                "weekend_end": candidate.weekend_end,
+            },
+        )
+        self._schedule_cfg = candidate
+        self.voice.set_schedule(candidate.build() if candidate.enabled else None)
+        log_event(logger, logging.INFO, "voice_schedule_updated", enabled=candidate.enabled)
+        return {"message": "保存しました。すぐに反映され、再起動後もこの設定で動作します。"}
 
     def _cmd_toggle_mask(self, frame: np.ndarray) -> dict:
         if not isinstance(self.detector, ColorMaskDetector):
@@ -659,6 +719,14 @@ def _draw_roi(image: np.ndarray, roi_cfg, color, label: str) -> None:
 
 def _roi_dict(roi) -> Optional[dict]:
     return None if roi is None else {"x": roi.x, "y": roi.y, "w": roi.w, "h": roi.h}
+
+
+def _hhmm_text(value) -> str:
+    """"17:00" や 1020（引用符なしで読まれた値）を "HH:MM" にそろえる。"""
+    from capper_monitor.config import _parse_hhmm
+
+    t = _parse_hhmm(value, "時刻")
+    return f"{t.hour:02d}:{t.minute:02d}"
 
 
 def _run_poweroff() -> None:

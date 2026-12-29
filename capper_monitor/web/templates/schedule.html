@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>キャッパー監視 鳴らす時間帯</title>
+<style>
+  body { font-family: sans-serif; background: #111; color: #eee; margin: 0; padding: 12px; }
+  h1 { font-size: 1.2em; margin: 4px 0 10px; }
+  a { color: #8cf; }
+  .panel { max-width: 720px; margin: 10px auto; }
+  .step { background: #1e1e1e; border: 1px solid #333; border-radius: 6px; padding: 10px; margin: 8px 0; }
+  .step p { margin: 0 0 8px; font-size: 0.9em; color: #bbb; line-height: 1.6; }
+  label.field { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0; }
+  input[type=time], input[type=number] { min-height: 42px; font-size: 1em; padding: 0 8px; border-radius: 6px;
+        border: 1px solid #555; background: #222; color: #fff; width: 9em; }
+  input[type=checkbox] { width: 24px; height: 24px; }
+  button { width: 100%; min-height: 46px; font-size: 1em; border: none; border-radius: 6px; background: #2e7d32; color: #fff; }
+  button:disabled { background: #444; color: #888; }
+  #message { min-height: 1.5em; margin: 8px 0; padding: 8px; border-radius: 6px; background: #222; }
+  #message.error { background: #5a1d1d; }
+  .notice { background: #5a1d1d; padding: 10px; border-radius: 6px; }
+  #now { font-size: 0.95em; color: #ffca28; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="panel">
+  <h1>鳴らす時間帯 <a href="/calibrate" style="font-size:0.7em">調整画面へ</a> <a href="/" style="font-size:0.7em">監視画面へ</a></h1>
+  {% if not calibration_enabled %}
+  <div class="notice">設定の変更は無効です（web.calibration_enabled: false）。</div>
+  {% else %}
+  <div id="now">今の状態: 読み込み中…</div>
+  <div class="step">
+    <label class="field"><span>時間による制限を使う</span><input type="checkbox" id="enabled"></label>
+    <p>オフにすると、赤が見えている間はいつでも繰り返し鳴ります。</p>
+  </div>
+  <div class="step">
+    <p>平日、この時間の間は、赤が見えている間は繰り返し鳴ります。</p>
+    <label class="field"><span>日中の開始</span><input type="time" id="day_start"></label>
+    <label class="field"><span>日中の終了</span><input type="time" id="day_end"></label>
+  </div>
+  <div class="step">
+    <p>日中の終了から翌朝の開始までは、赤が出てから下の回数だけ鳴って止まります（赤が消えると数え直し）。0なら夜間は鳴らしません。</p>
+    <label class="field"><span>夜間に鳴らす回数</span><input type="number" id="after_hours_max_plays" min="0" max="99" inputmode="numeric"></label>
+  </div>
+  <div class="step">
+    <p>土曜の0:00から月曜の下の時刻まで鳴らしません。</p>
+    <label class="field"><span>土日は鳴らさない</span><input type="checkbox" id="weekend_silent"></label>
+    <label class="field"><span>月曜はこの時刻から</span><input type="time" id="weekend_end"></label>
+  </div>
+  <button id="save">保存（すぐ反映）</button>
+  <div id="message"></div>
+  <p class="step" style="font-size:0.85em;color:#999">時刻はラズパイの時計（日本時間）で判定します。時計がずれていると、制限もずれます。</p>
+  {% endif %}
+</div>
+{% if calibration_enabled %}
+<script>
+const $ = (id) => document.getElementById(id);
+const MODES = {
+  unlimited: "日中：赤が見えている間は繰り返します",
+  limited: "夜間：1回の減少につき回数を制限します",
+  silent: "休日：鳴りません",
+};
+function show(text, isError) {
+  const el = $("message");
+  el.textContent = text;
+  el.className = isError ? "error" : "";
+}
+async function load() {
+  try {
+    const res = await fetch("/api/schedule");
+    const body = await res.json();
+    if (!body.ok) { show(body.error || "読み込めませんでした", true); return; }
+    if (!body.voice_enabled) show("音声が無効です（voice.enabled: false）。設定ファイルで有効にしてください。", true);
+    const s = body.schedule;
+    $("enabled").checked = s.enabled;
+    $("day_start").value = s.day_start;
+    $("day_end").value = s.day_end;
+    $("after_hours_max_plays").value = s.after_hours_max_plays;
+    $("weekend_silent").checked = s.weekend_silent;
+    $("weekend_end").value = s.weekend_end;
+  } catch (e) { show("通信できませんでした", true); }
+}
+async function refreshNow() {
+  try {
+    const st = await (await fetch("/status")).json();
+    $("now").textContent = "今の状態: " + (st.voice_schedule_mode ? MODES[st.voice_schedule_mode] : "時間による制限なし");
+  } catch (e) { $("now").textContent = "今の状態: 取得できません"; }
+}
+$("save").addEventListener("click", async () => {
+  $("save").disabled = true;
+  try {
+    const res = await fetch("/api/schedule", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        enabled: $("enabled").checked,
+        day_start: $("day_start").value,
+        day_end: $("day_end").value,
+        after_hours_max_plays: parseInt($("after_hours_max_plays").value, 10),
+        weekend_silent: $("weekend_silent").checked,
+        weekend_end: $("weekend_end").value,
+      }),
+    });
+    const body = await res.json();
+    show(body.ok ? body.message : (body.error || "保存できませんでした"), !body.ok);
+    if (body.ok) { await load(); refreshNow(); }
+  } catch (e) { show("通信できませんでした", true); }
+  $("save").disabled = false;
+});
+load(); refreshNow(); setInterval(refreshNow, 3000);
+</script>
+{% endif %}
+</body>
+</html>

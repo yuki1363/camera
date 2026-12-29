@@ -34,6 +34,10 @@ def create_app(frame_buffer: FrameBuffer, web_config: WebConfig, commands=None) 
             "calibrate.html", calibration_enabled=calibration_enabled, shutdown_enabled=shutdown_enabled
         )
 
+    @app.route("/schedule")
+    def schedule_page():
+        return render_template("schedule.html", calibration_enabled=calibration_enabled)
+
     @app.route("/status")
     def status():
         frame_buffer.touch_viewer()
@@ -118,6 +122,28 @@ def create_app(frame_buffer: FrameBuffer, web_config: WebConfig, commands=None) 
         if not isinstance(output, str):
             return jsonify(ok=False, error="鳴らす先の指定が不正です"), 400
         return run_command("set_voice", output=output, volume=volume)
+
+    @app.route("/api/schedule", methods=["GET"])
+    def api_schedule_get():
+        return run_command("get_schedule")
+
+    @app.route("/api/schedule", methods=["POST"])
+    def api_schedule_set():
+        body = request.get_json(silent=True) or {}
+        try:
+            if not all(isinstance(body[k], bool) for k in ("enabled", "weekend_silent")):
+                raise TypeError
+            values = {
+                "enabled": body["enabled"],
+                "weekend_silent": body["weekend_silent"],
+                "day_start": str(body["day_start"]),
+                "day_end": str(body["day_end"]),
+                "weekend_end": str(body["weekend_end"]),
+                "after_hours_max_plays": int(body["after_hours_max_plays"]),
+            }
+        except (KeyError, TypeError, ValueError):
+            return jsonify(ok=False, error="時間帯の指定が不正です"), 400
+        return run_command("set_schedule", **values)
 
     @app.route("/api/voice_test", methods=["POST"])
     def api_voice_test():

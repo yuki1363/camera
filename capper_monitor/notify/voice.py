@@ -270,6 +270,12 @@ class VoiceNotifier:
             raise ValueError("スピーカーの再生が設定されていません")
         self._output = output
 
+    def set_schedule(self, schedule: Optional[VoiceSchedule]) -> None:
+        """時刻による制限を、実行中に差し替える（None で制限なし）。"""
+        self._schedule = schedule
+        self._mode = "unlimited"
+        self._plays = 0
+
     def set_volume(self, volume: float) -> None:
         if not (0 <= volume <= 100):
             raise ValueError("音量は0〜100で指定してください")
