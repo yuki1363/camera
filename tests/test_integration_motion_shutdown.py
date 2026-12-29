@@ -626,3 +626,127 @@ def test_schedule_page_saves_holidays(tmp_path):
             app._handle_command("set_schedule", make_frame(), holidays=["2027-02-30"], **args)
     finally:
         app.close() if hasattr(app, "close") else None
+
+
+# --- カメラが外れたとき ---
+
+class BrokenCamera:
+    """開けない／途中で映らなくなるカメラ（外れた状態）。"""
+
+    def __init__(self, fail_open=True, frames=()):
+        self.fail_open = fail_open
+        self.frames = list(frames)
+        self.open_calls = 0
+        self.close_calls = 0
+
+    def open(self):
+        self.open_calls += 1
+        if self.fail_open:
+            raise IndexError("list index out of range")  # カメラが見つからないときの実際のエラー
+
+    def read(self):
+        return self.frames.pop(0) if self.frames else None
+
+    def close(self):
+        self.close_calls += 1
+
+
+def make_fault_voice_app(tmp_path):
+    ManualTimer.instances = []
+    yaml_text = COLOR_YAML.replace(
+        "web:\n  enabled: true",
+        "voice:\n  enabled: true\n  repeat_interval_s: 30\nweb:\n  enabled: true",
+    ).replace(
+        "gpio:\n  pin_factory: mock",
+        "gpio:\n  pin_factory: mock\n  voice_output:\n    pin: 24\n  voice_fault_output:\n    pin: 25",
+    ).replace(
+        "app:\n",
+        "app:\n  camera_retry:\n    initial_backoff_ms: 1\n    max_backoff_ms: 2\n    fault_after_failures: 3\n",
+    )
+    app, path = make_app(tmp_path, yaml_text)
+    app.fault_voice._bsv._timer_factory = ManualTimer
+    return app, app.gpio.voice_fault_output._device.pin, app.gpio.voice_output._device.pin
+
+
+def test_camera_that_cannot_open_does_not_crash_and_announces_the_fault(tmp_path):
+    app, fault_pin, cap_pin = make_fault_voice_app(tmp_path)
+    try:
+        app.camera = BrokenCamera(fail_open=True)
+        app._running = True
+        for _ in range(2):
+            assert app._read_frame_with_retry() is None
+        assert app._camera_fault is False and pulses(fault_pin) == 0  # 一時的な失敗では鳴らさない
+        app._read_frame_with_retry()
+        assert app._camera_fault is True
+        assert pulses(fault_pin) == 1 and pulses(cap_pin) == 0  # CH2だけ鳴る（キャップ補充の音声は鳴らない）
+        assert app.frame_buffer.get_status()["camera_fault"] is True
+        finish_pulse()
+    finally:
+        app.gpio.close()
+
+
+def test_camera_fault_sound_repeats_and_stops_when_it_recovers(tmp_path):
+    app, fault_pin, _ = make_fault_voice_app(tmp_path)
+    try:
+        app.camera = BrokenCamera(fail_open=True)
+        app._running = True
+        for _ in range(3):
+            app._read_frame_with_retry()
+        assert pulses(fault_pin) == 1
+        finish_pulse()
+        app.fault_voice._next_play_at = 0.0  # 30秒たった扱い
+        app._read_frame_with_retry()
+        assert pulses(fault_pin) == 2  # 直るまで繰り返す
+        finish_pulse()
+        # つなぎ直し：開けるようになり、映像が戻ると、異常が解ける
+        app.camera = BrokenCamera(fail_open=False, frames=[make_frame()])
+        assert app._read_frame_with_retry() is not None
+        assert app._camera_fault is False
+        app._publish(make_frame(), "ok")
+        assert app.frame_buffer.get_status()["camera_fault"] is False
+    finally:
+        app.gpio.close()
+
+
+def test_camera_is_reopened_while_the_fault_continues(tmp_path):
+    app, _, _ = make_fault_voice_app(tmp_path)
+    try:
+        cam = BrokenCamera(fail_open=False)  # 開けるが映らない（ケーブルが外れた状態）
+        app.camera = cam
+        app._running = True
+        for _ in range(12):
+            app._read_frame_with_retry()
+        assert cam.open_calls >= 3 and cam.close_calls >= 2  # 異常が続くあいだ、開き直しを試し続ける
+    finally:
+        app.gpio.close()
+
+
+def test_settings_still_work_and_camera_operations_are_refused_while_the_camera_is_missing(tmp_path):
+    import threading as _threading
+    from capper_monitor.calibration import CalibrationError, CommandQueue
+
+    app, _, _ = make_fault_voice_app(tmp_path)
+    try:
+        queue = CommandQueue()
+        app._commands = queue
+        outcome = {}
+
+        def call(name, **kwargs):
+            try:
+                outcome[name] = queue.submit(name, timeout=5, **kwargs)
+            except CalibrationError as exc:
+                outcome[name] = exc
+
+        threads = [_threading.Thread(target=call, args=(n,)) for n in ("get_schedule", "set_roi")]
+        threads[0].start()
+        threads[1].start()
+        import time as _time
+
+        _time.sleep(0.3)
+        app._drain_commands_without_frame()
+        for t in threads:
+            t.join(5)
+        assert outcome["get_schedule"]["voice_enabled"] is True  # 映像なしでも設定は読める
+        assert isinstance(outcome["set_roi"], CalibrationError) and "カメラが映っていない" in str(outcome["set_roi"])
+    finally:
+        app.gpio.close()

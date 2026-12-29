@@ -159,6 +159,12 @@ class Picamera2Backend(CameraBackend):
             return None
 
     def close(self) -> None:
-        if self._cam is not None:
-            self._cam.stop()
-            self._cam = None
+        cam, self._cam = self._cam, None
+        if cam is None:
+            return
+        # 外れたカメラでも例外で止まらないようにし、開き直せるようにデバイスを解放する（stop のあと close）
+        for action in (cam.stop, cam.close):
+            try:
+                action()
+            except Exception as exc:
+                logger.debug("カメラの終了処理でエラー（無視します）: %s", exc)

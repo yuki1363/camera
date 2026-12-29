@@ -152,12 +152,14 @@ class GpioResources:
         plc_reset_input: DebouncedInput,
         fault_output: Optional[AlarmOutput] = None,
         voice_output: Optional[AlarmOutput] = None,
+        voice_fault_output: Optional[AlarmOutput] = None,
     ):
         self.alarm_output = alarm_output
         self.reset_button = reset_button
         self.plc_reset_input = plc_reset_input
         self.fault_output = fault_output
         self.voice_output = voice_output
+        self.voice_fault_output = voice_fault_output
 
     def close(self) -> None:
         self.alarm_output.close()
@@ -167,6 +169,8 @@ class GpioResources:
             self.fault_output.close()
         if self.voice_output is not None:
             self.voice_output.close()
+        if self.voice_fault_output is not None:
+            self.voice_fault_output.close()
 
     def __enter__(self) -> "GpioResources":
         return self
@@ -206,10 +210,17 @@ def create_gpio_resources(gpio_config, pin_factory=None) -> GpioResources:
             gpio_config.voice_output.pin, gpio_config.voice_output.active_high, pin_factory=pin_factory
         )
 
+    voice_fault_output = None
+    if gpio_config.voice_fault_output is not None:
+        voice_fault_output = AlarmOutput(
+            gpio_config.voice_fault_output.pin, gpio_config.voice_fault_output.active_high, pin_factory=pin_factory
+        )
+
     return GpioResources(
         alarm_output=alarm_output,
         reset_button=reset_button,
         plc_reset_input=plc_reset_input,
         fault_output=fault_output,
         voice_output=voice_output,
+        voice_fault_output=voice_fault_output,
     )

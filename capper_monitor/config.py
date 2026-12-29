@@ -295,6 +295,7 @@ class GpioConfig:
     plc_reset_input: GpioInputConfig = field(default_factory=lambda: GpioInputConfig(pin=22, bounce_time_ms=50))
     fault_output: Optional[GpioOutputConfig] = None
     voice_output: Optional[GpioOutputConfig] = None  # 音声報知器（BSV）のCH1へつなぐ
+    voice_fault_output: Optional[GpioOutputConfig] = None  # 同じ報知器のCH2へつなぐ（カメラ異常の音声。任意）
 
     def validate(self) -> None:
         if self.pin_factory not in ("lgpio", "mock"):
@@ -313,6 +314,8 @@ class GpioConfig:
             pins["fault_output"] = self.fault_output.pin
         if self.voice_output is not None:
             pins["voice_output"] = self.voice_output.pin
+        if self.voice_fault_output is not None:
+            pins["voice_fault_output"] = self.voice_fault_output.pin
         seen: dict = {}
         for role, pin in pins.items():
             if pin in seen:
@@ -481,6 +484,7 @@ class VoiceConfig:
     pulse_ms: int = 300
     volume: int = 80
     file: str = "assets/voice/refill.wav"
+    fault_file: str = "assets/voice/camera_fault.wav"  # カメラ異常のときにスピーカーで鳴らす音声
     command: tuple = ("pw-play", "--volume", "{volume}", "{file}")
     state_file: str = "/var/tmp/capper-monitor-voice.json"
     schedule: VoiceScheduleConfig = field(default_factory=VoiceScheduleConfig)
@@ -502,6 +506,8 @@ class VoiceConfig:
             raise ConfigError("voice.command は再生コマンドと引数の文字列のリストで指定してください")
         if not Path(self.file).is_file():
             raise ConfigError(f"voice.file の音声ファイルが見つかりません: {self.file}")
+        if not Path(self.fault_file).is_file():
+            raise ConfigError(f"voice.fault_file の音声ファイルが見つかりません: {self.fault_file}")
 
 
 @dataclass(frozen=True)
@@ -712,6 +718,7 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
     plc_reset_raw = _as_dict(gpio_raw.get("plc_reset_input", {"pin": 22}), "gpio.plc_reset_input")
     fault_raw = gpio_raw.get("fault_output")
     voice_out_raw = gpio_raw.get("voice_output")
+    voice_fault_raw = gpio_raw.get("voice_fault_output")
 
     gpio = GpioConfig(
         pin_factory=gpio_raw.get("pin_factory", "lgpio"),
@@ -744,6 +751,14 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
                 active_high=bool(voice_out_raw.get("active_high", True)),
             )
             if voice_out_raw is not None
+            else None
+        ),
+        voice_fault_output=(
+            GpioOutputConfig(
+                pin=int(_get(_as_dict(voice_fault_raw, "gpio.voice_fault_output"), "pin", "gpio.voice_fault_output")),
+                active_high=bool(voice_fault_raw.get("active_high", True)),
+            )
+            if voice_fault_raw is not None
             else None
         ),
     )
@@ -796,6 +811,7 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
         volume=int(voice_raw.get("volume", 80)),
         state_file=str(voice_raw.get("state_file", "/var/tmp/capper-monitor-voice.json")),
         file=_resolve_voice_file(voice_raw.get("file", "assets/voice/refill.wav"), base_dir),
+        fault_file=_resolve_voice_file(voice_raw.get("fault_file", "assets/voice/camera_fault.wav"), base_dir),
         command=tuple(command),
         schedule=VoiceScheduleConfig(
             enabled=bool(schedule_raw.get("enabled", False)),

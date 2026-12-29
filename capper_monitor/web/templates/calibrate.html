@@ -48,6 +48,7 @@
   </div>
 
   <div class="panel">
+    <div id="camera-fault" class="notice" style="display:none;background:#b71c1c;color:#fff;font-weight:bold;padding:12px;border-radius:6px;margin:8px 0;text-align:center">カメラが映っていません。ケーブルや接続を確認してください（つなぎ直すと自動で戻ります）。</div>
     <div><span id="status" class="state-normal">---</span></div>
     <div class="info" id="info">読み込み中...</div>
     <div id="message"></div>
@@ -330,6 +331,7 @@ async function pollStatus() {
     const res = await fetch('/status', { cache: 'no-store' });
     const s = await res.json();
     updateSteps(s.configured_strategy, s.motion_enabled);
+    document.getElementById('camera-fault').style.display = s.camera_fault ? 'block' : 'none';
     const badge = document.getElementById('status');
     badge.textContent = STATE_LABELS[s.state] || s.state || '---';
     badge.className = 'state-' + (s.state || 'normal');

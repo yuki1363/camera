@@ -153,6 +153,12 @@ gpio:
     pin: 24
     active_high: true
 
+  # カメラが外れたときの音声（同じ報知器のCH2）。CH2（青など。取扱説明書の配線表）と電源(-)の間にも、絶縁素子の接点をつなぐ。
+  # 未設定なら、カメラ異常の音声は（BSVの代わりに）スピーカーで鳴る。SDカードには 002.MP3 を入れる。
+  # voice_fault_output:
+  #   pin: 25
+  #   active_high: true
+
   # カメラ異常を専用出力で通知したい場合のみ設定する（任意、未設定ならログのみ）
   # fault_output:
   #   pin: 23
@@ -178,6 +184,7 @@ voice:
   #   speaker ラズパイにつないだスピーカー（Bluetoothなど）で、下の file を command で再生する
   #   both    両方 / off  鳴らさない
   output: bsv
+  # fault_file: assets/voice/camera_fault.wav   # カメラが外れたときにスピーカーで鳴らす音声（既定値）
   repeat_interval_s: 30   # 減少中は、この秒数ごとに1回鳴らす（音声の長さ約2.5秒より十分長くする）
   pulse_ms: 300           # BSV用のパルスの長さ。100〜1000。100ms未満は報知器が受け付けず、長すぎると繰り返し再生になる
   state_file: /var/tmp/capper-monitor-voice.json  # リセットで止めた状態を保存する場所（再起動しても、赤が消えるまで鳴らさない）。空にすると保存しない

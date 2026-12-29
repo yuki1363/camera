@@ -17,6 +17,7 @@
 </head>
 <body>
   <h1>キャッパーボックス監視</h1>
+  <div id="camera-fault" class="notice" style="display:none;background:#b71c1c;color:#fff;font-weight:bold;padding:12px;border-radius:6px;margin:8px 0;text-align:center">カメラが映っていません。ケーブルや接続を確認してください（つなぎ直すと自動で戻ります）。</div>
   <img src="/stream.mjpg" alt="live camera">
   <div id="status" class="state-normal">NORMAL</div>
   <div id="reason"></div>
@@ -26,6 +27,7 @@ async function pollStatus() {
   try {
     const res = await fetch('/status', { cache: 'no-store' });
     const data = await res.json();
+    document.getElementById('camera-fault').style.display = data.camera_fault ? 'block' : 'none';
     const el = document.getElementById('status');
     el.textContent = data.state.toUpperCase();
     el.className = 'state-' + data.state;

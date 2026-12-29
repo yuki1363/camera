@@ -5,7 +5,7 @@
   python scripts/make_bsv_sd.py                         # assets/bsv_sd/ と assets/voice/refill.wav を作り直す
   python scripts/make_bsv_sd.py "文章" 出力フォルダ      # 出力フォルダだけ（WAVは作らない）
 
-出力フォルダには次の2つができる。これをSDカード（SDV-2GP□、FAT16）のルートにコピーする。
+出力フォルダには次の2つができる（既定の実行では、カメラ異常用の 002.MP3 も入る。CH2 の音声）。これをSDカード（SDV-2GP□、FAT16）のルートにコピーする。
   001.MP3     CH1（ラズパイのパルス）で鳴る音声。MP3タグなし・64kbps固定・モノラル
   MODE-A.TXT  動作モードA（ビット入力ノーマル再生）を指定する空ファイル
 既定の実行では、ラズパイのスピーカー（Bluetooth）用に、同じ音声のWAV（assets/voice/refill.wav）も作る。
@@ -24,8 +24,10 @@ from pathlib import Path
 import numpy as np
 
 DEFAULT_TEXT = "キャップを補充してください"
+FAULT_TEXT = "カメラが外れています。確認してください"  # カメラ異常のお知らせ（CH2 の 002.MP3 とスピーカー用WAV）
 DEFAULT_OUT = Path(__file__).resolve().parents[1] / "assets" / "bsv_sd"
 DEFAULT_WAV = Path(__file__).resolve().parents[1] / "assets" / "voice" / "refill.wav"
+FAULT_WAV = Path(__file__).resolve().parents[1] / "assets" / "voice" / "camera_fault.wav"
 LEADING_SILENCE_S = 0.2   # 再生の頭が欠けないための無音
 PEAK = 0.8                 # 音割れしないよう、最大音量の80%にそろえる
 SAMPLE_RATE = 44100        # MPEG-1 Layer III は 32/44.1/48kHz
@@ -66,6 +68,23 @@ def to_mp3(wav_path: Path, mp3_path: Path) -> None:
     )
 
 
+def make_sound(text: str, mp3_path: Path, wav_path: Path | None) -> int:
+    """text を読み上げて mp3_path（BSV用）と、あれば wav_path（スピーカー用）を作る。MP3のバイト数を返す。"""
+    samples, sample_rate = synthesize(text)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_wav = Path(tmp) / "voice.wav"
+        write_wav(tmp_wav, samples, sample_rate)
+        to_mp3(tmp_wav, mp3_path)
+        if wav_path is not None:
+            wav_path.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3_path), "-ac", "1", "-ar", str(SAMPLE_RATE),
+                 "-c:a", "pcm_s16le", str(wav_path)],
+                check=True,
+            )
+    return mp3_path.stat().st_size
+
+
 def main(argv) -> int:
     text = argv[1] if len(argv) > 1 else DEFAULT_TEXT
     out = Path(argv[2]) if len(argv) > 2 else DEFAULT_OUT
@@ -83,6 +102,11 @@ def main(argv) -> int:
                 check=True,
             )
     (out / "MODE-A.TXT").write_text("", encoding="ascii")
+    if len(argv) <= 2:  # 既定の実行のときだけ、カメラ異常の音声（CH2 = 002.MP3）も作る
+        fault_size = make_sound(FAULT_TEXT, out / "002.MP3", FAULT_WAV)
+        print(f"{out}/002.MP3（{fault_size / 1024:.1f}KB）を作りました: {FAULT_TEXT}")
+        if fault_size > MAX_BYTES:
+            print("警告: 002.MP3 が508KBを超えています。", file=sys.stderr)
     size = (out / "001.MP3").stat().st_size
     print(f"{out}/001.MP3（{size / 1024:.1f}KB, {len(samples) / sample_rate:.1f}秒）と MODE-A.TXT を作りました: {text}")
     if size > MAX_BYTES:

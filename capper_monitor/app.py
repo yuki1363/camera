@@ -53,6 +53,9 @@ _POWEROFF_COMMAND = ["sudo", "-n", "/usr/bin/systemctl", "poweroff"]
 _STRATEGY_LABELS = {"baseline_diff": "基準差分", "edge_density": "エッジ密度", "color_mask": "色マスク"}
 
 
+_CAMERA_REOPEN_EVERY = 5  # カメラ異常が続くとき、この回数の失敗ごとに開き直す
+
+
 class App:
     def __init__(self, config: AppConfig, gpio_pin_factory=None, config_path: Optional[str | Path] = None):
         self.config = config
@@ -105,6 +108,9 @@ class App:
         self._show_mask = False
         v = config.voice
         self.voice: Optional[VoiceNotifier] = None
+        self.fault_voice: Optional[VoiceNotifier] = None
+        self._camera_open = False
+        self._camera_fault = False
         self._schedule_cfg = v.schedule
         if v.enabled:
             bsv = (
@@ -120,6 +126,17 @@ class App:
                 volume=v.volume,
                 schedule=v.schedule.build() if v.schedule.enabled else None,
                 state_path=v.state_file or None,
+            )
+            # カメラ異常のお知らせ（CH2 とスピーカー用の別の音声）。鳴らす先・音量・時間帯の制限は、キャップ補充の音声と共通
+            self.fault_voice = VoiceNotifier(
+                BsvPulsePlayer(self.gpio.voice_fault_output, v.pulse_ms / 1000.0)
+                if self.gpio.voice_fault_output is not None
+                else None,
+                SpeakerPlayer(v.command, v.fault_file),
+                v.repeat_interval_s,
+                output=self._fault_output(v.output),
+                volume=v.volume,
+                schedule=v.schedule.build() if v.schedule.enabled else None,
             )
         sf = config.detection.score_filter
         self.score_filter = ScoreFilter(sf.window_frames, sf.release_ratio)
@@ -141,7 +158,7 @@ class App:
             previous_sigint = signal.signal(signal.SIGINT, self._handle_stop_signal)
             previous_sigterm = signal.signal(signal.SIGTERM, self._handle_stop_signal)
         try:
-            self.camera.open()
+            self._open_camera()  # 開けなくても止まらない（画面と音でカメラ異常を知らせ、つなぎ直しを試し続ける）
             if self.frame_buffer is not None:
                 self._start_web_server()
 
@@ -162,16 +179,54 @@ class App:
                 signal.signal(signal.SIGTERM, previous_sigterm)
             self._shutdown()
 
+    def _fault_output(self, output: str) -> str:
+        """カメラ異常の音声の鳴らし先。CH2（gpio.voice_fault_output）がないときは、報知器の代わりにスピーカーで鳴らす。"""
+        if self.gpio.voice_fault_output is None and output in ("bsv", "both"):
+            return "speaker"
+        return output
+
+    def _open_camera(self) -> bool:
+        try:
+            self.camera.open()
+        except Exception as exc:  # カメラが外れている・使用中など。落とさずに、あとで開き直す
+            log_event(logger, logging.WARNING, "camera_open_failed", error=f"{type(exc).__name__}: {exc}")
+            self._close_camera_quietly()
+            self._camera_open = False
+            return False
+        self._camera_open = True
+        return True
+
+    def _close_camera_quietly(self) -> None:
+        try:
+            self.camera.close()
+        except Exception as exc:
+            logger.debug("カメラを閉じるときのエラー（無視します）: %s", exc)
+
     def _handle_stop_signal(self, signum, frame) -> None:
         self._running = False
 
     def _tick(self) -> None:
         frame = self._read_frame_with_retry()
         if frame is None:
+            self._drain_commands_without_frame()
             return
         self._process_frame(frame)
         if self._commands is not None:
             self._commands.drain(lambda name, **kwargs: self._handle_command(name, frame, **kwargs))
+
+    # カメラが映っていなくてもできる操作（音・時間帯の設定とシャットダウン）。ほかは映像が要る
+    _FRAMELESS_COMMANDS = ("shutdown", "set_voice", "voice_test", "get_schedule", "set_schedule")
+
+    def _drain_commands_without_frame(self) -> None:
+        if self._commands is None:
+            return
+
+        def handle(name: str, **kwargs) -> dict:
+            if name not in self._FRAMELESS_COMMANDS:
+                raise CalibrationError("カメラが映っていないため、この操作はできません。カメラの接続を確認してください。")
+            return self._handle_command(name, None, **kwargs)
+
+        self._commands.drain(handle)
 
     def _process_frame(self, frame: np.ndarray) -> None:
         now = time.monotonic()
@@ -289,12 +344,12 @@ class App:
     def _motion_peak(self) -> float:
         return max((ratio for _, ratio in self._motion_history), default=0.0)
 
-    def _publish(self, frame: np.ndarray, reason: str) -> None:
+    def _publish(self, frame: Optional[np.ndarray], reason: str) -> None:
         if self.frame_buffer is None:
             return
         web_cfg = self.config.web
-        # 解像度が高いと縮小とJPEG化の負荷が大きいので、誰も見ていないときは作らない
-        if self.frame_buffer.has_viewers():
+        # 解像度が高いと縮小とJPEG化の負荷が大きいので、誰も見ていないときは作らない（カメラ異常で映像がないときも作らない）
+        if frame is not None and self.frame_buffer.has_viewers():
             resized = cv2.resize(frame, (web_cfg.stream_width, web_cfg.stream_height))
             self._draw_overlay(resized)
             self._draw_mask_view(resized)
@@ -307,6 +362,7 @@ class App:
             state=self.state_machine.state.value,
             reason=reason,
             timestamp=time.time(),
+            camera_fault=self._camera_fault,
             score=self._last_score,
             score_raw=self._last_raw_score,
             score_min_60s=min((s for _, s in self._score_history), default=None),
@@ -434,6 +490,9 @@ class App:
         try:
             self.voice.set_output(output)
             self.voice.set_volume(float(volume))
+            if self.fault_voice is not None:
+                self.fault_voice.set_output(self._fault_output(output))
+                self.fault_voice.set_volume(float(volume))
         except ValueError as exc:
             raise CalibrationError(str(exc)) from exc
         log_event(logger, logging.INFO, "calibration_voice_updated", output=output, volume=f"{float(volume):g}")
@@ -504,6 +563,8 @@ class App:
         )
         self._schedule_cfg = candidate
         self.voice.set_schedule(candidate.build() if candidate.enabled else None)
+        if self.fault_voice is not None:
+            self.fault_voice.set_schedule(candidate.build() if candidate.enabled else None)
         log_event(logger, logging.INFO, "voice_schedule_updated", enabled=candidate.enabled)
         return {"message": "保存しました。すぐに反映され、再起動後もこの設定で動作します。"}
 
@@ -561,6 +622,8 @@ class App:
         self.gpio.alarm_output.set(False)
         if self.voice is not None:
             self.voice.close()
+        if self.fault_voice is not None:
+            self.fault_voice.close()
         log_event(logger, logging.WARNING, "shutdown_requested")
         self._poweroff()
         return {
@@ -648,8 +711,10 @@ class App:
         return {"message": "保存しました。再起動後もこの設定で動作します。"}
 
     def _read_frame_with_retry(self) -> Optional[np.ndarray]:
-        frame = self.camera.read()
         retry_cfg = self.config.app.camera_retry
+        frame = None
+        if self._camera_open or self._open_camera():
+            frame = self.camera.read()
 
         if frame is not None:
             if self._consecutive_camera_failures >= retry_cfg.fault_after_failures:
@@ -657,14 +722,15 @@ class App:
                 if self.gpio.fault_output is not None:
                     self.gpio.fault_output.set(False)
             self._consecutive_camera_failures = 0
+            self._camera_fault = False
             self._backoff_s = retry_cfg.initial_backoff_s
+            self._update_fault_voice()
             return frame
 
         self._consecutive_camera_failures += 1
-        if self._consecutive_camera_failures == retry_cfg.fault_after_failures:
-            log_event(
-                logger, logging.CRITICAL, "camera_fault", consecutive_failures=self._consecutive_camera_failures
-            )
+        failures = self._consecutive_camera_failures
+        if failures == retry_cfg.fault_after_failures:
+            log_event(logger, logging.CRITICAL, "camera_fault", consecutive_failures=failures)
             if self.gpio.fault_output is not None:
                 self.gpio.fault_output.set(True)
         else:
@@ -673,12 +739,32 @@ class App:
                 logging.WARNING,
                 "camera_read_failed",
                 backoff_s=f"{self._backoff_s:.2f}",
-                consecutive_failures=self._consecutive_camera_failures,
+                consecutive_failures=failures,
             )
+        self._camera_fault = failures >= retry_cfg.fault_after_failures
+        # 異常が続くときは、カメラを開き直して復旧を試す（つなぎ直したあと、再起動なしで戻れるように）
+        if self._camera_fault and (failures - retry_cfg.fault_after_failures) % _CAMERA_REOPEN_EVERY == 0:
+            self._close_camera_quietly()
+            self._camera_open = False
+        self._update_fault_voice()
+        self._publish(None, "camera_fault")
 
-        time.sleep(self._backoff_s)
+        self._sleep_serving_commands(self._backoff_s)
         self._backoff_s = min(self._backoff_s * 2, retry_cfg.max_backoff_s)
         return None
+
+    def _sleep_serving_commands(self, seconds: float) -> None:
+        """待っている間も、スマホからの音・時間帯の設定やシャットダウンに応える（待ちが長いと通信が切れるため）。"""
+        deadline = time.monotonic() + seconds
+        while self._running and (remaining := deadline - time.monotonic()) > 0:
+            self._drain_commands_without_frame()
+            time.sleep(min(0.2, remaining))
+
+    def _update_fault_voice(self) -> None:
+        if self.fault_voice is None:
+            return
+        reset_requested = self.gpio.reset_button.is_active or self.gpio.plc_reset_input.is_active
+        self.fault_voice.update("steady" if self._camera_fault else "normal", reset_requested, time.monotonic())
 
     def _start_web_server(self) -> None:
         from capper_monitor.web.server import create_app, run_server
@@ -703,6 +789,8 @@ class App:
         try:
             if self.voice is not None:
                 self.voice.close()
+            if self.fault_voice is not None:
+                self.fault_voice.close()
             self.gpio.alarm_output.set(False)
             if self.gpio.fault_output is not None:
                 self.gpio.fault_output.set(False)
