@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import logging
+import os
 import subprocess
 import threading
 from datetime import datetime, time as dtime
@@ -208,6 +210,8 @@ class VoiceNotifier:
         volume: float = 80.0,
         schedule: Optional[VoiceSchedule] = None,
         clock: Callable[[], datetime] = datetime.now,
+        state_path: Optional[str] = None,
+        restore_grace_s: float = 60.0,
     ):
         self._bsv = bsv
         self._speaker = speaker
@@ -222,6 +226,12 @@ class VoiceNotifier:
         self._muted = False
         self._was_active = False
         self._next_play_at: Optional[float] = None
+        # ミュートを再起動後も残す。起動直後は検知が安定するまで「減少中」にならないので、
+        # 復元したミュートは、猶予時間のあいだ「正常」を見ても解除しない（減少中を見たら通常の扱いに戻る）
+        self._state_path = state_path
+        self._restore_grace_s = restore_grace_s
+        self._restored = self._load_muted()
+        self._restore_until: Optional[float] = None
 
     @property
     def output(self) -> str:
@@ -265,19 +275,57 @@ class VoiceNotifier:
             raise ValueError("音量は0〜100で指定してください")
         self.volume = volume
 
+    def _load_muted(self) -> bool:
+        if self._state_path is None:
+            return False
+        try:
+            with open(self._state_path, encoding="utf-8") as f:
+                muted = bool(json.load(f).get("muted", False))
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, AttributeError) as exc:
+            logger.warning("音声のミュート状態を読めませんでした（無視します）: %s", exc)
+            return False
+        if muted:
+            self._muted = True
+            logger.info("リセット済みのミュートを復元しました（赤が消えるまで鳴らしません）")
+        return muted
+
+    def _set_muted(self, muted: bool) -> None:
+        if muted == self._muted:
+            return
+        self._muted = muted
+        if self._state_path is None:
+            return
+        try:
+            tmp = f"{self._state_path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"muted": muted}, f)
+            os.replace(tmp, self._state_path)
+        except OSError as exc:
+            logger.warning("音声のミュート状態を保存できませんでした: %s", exc)
+
     def update(self, state: str, reset_requested: bool, now: float) -> None:
+        if self._restore_until is None:
+            self._restore_until = now + self._restore_grace_s
         if reset_requested:
             # 減少中にリセットされたときだけミュートする（正常時のリセットで次の減少を黙らせない）
+            self._restored = False
             if self._was_active:
-                self._muted = True
+                self._set_muted(True)
             self._was_active = False
             self._next_play_at = None
             return
 
         active = state in _ACTIVE_STATES
         self._was_active = active
+        if active:
+            self._restored = False
         if not active:
-            self._muted = False
+            if self._restored and now < self._restore_until:
+                return  # 再起動直後：検知が安定するまで、復元したミュートを保つ
+            self._restored = False
+            self._set_muted(False)
             self._next_play_at = None
             self._plays = 0
             return

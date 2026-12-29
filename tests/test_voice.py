@@ -493,3 +493,57 @@ def test_monday_silence_lasts_until_weekend_end():
     assert schedule.mode(at(MON, 8, 39)) == "silent"
     assert schedule.mode(at(MON, 8, 40)) == "unlimited"
     assert schedule.mode(at(SAT, 12)) == "silent"
+
+
+# ---- 再起動後もリセットのミュートを残す ----
+
+
+def _notifier_with_state(path, restore_grace_s=60.0):
+    ManualTimer.instances = []
+    out = FakeOutput()
+    n = VoiceNotifier(
+        BsvPulsePlayer(out, 0.3, timer_factory=ManualTimer), None, 30.0, output="bsv",
+        state_path=str(path), restore_grace_s=restore_grace_s,
+    )
+    return n, out
+
+
+def test_reset_mute_survives_restart_until_red_disappears(tmp_path):
+    path = tmp_path / "v.json"
+    n, bsv = _notifier_with_state(path)
+    n.update("steady", False, 0.0)
+    n.update("steady", True, 1.0)  # リセット
+    assert n.muted and path.exists()
+    # 再起動：新しいインスタンス。起動直後は検知が安定するまで正常に見える
+    n2, bsv2 = _notifier_with_state(path)
+    assert n2.muted
+    n2.update("normal", False, 100.0)
+    n2.update("normal", False, 102.0)
+    assert n2.muted
+    n2.update("steady", False, 105.0)  # 赤が見えても鳴らない
+    assert n2.muted and bsv2.pulses == 0
+    # 赤が消えるとミュートが解け、保存も消える
+    n2.update("normal", False, 110.0)
+    assert not n2.muted
+    n3, _ = _notifier_with_state(path)
+    assert not n3.muted
+
+
+def test_restored_mute_is_cleared_if_red_gone_after_grace(tmp_path):
+    path = tmp_path / "v.json"
+    n, _ = _notifier_with_state(path)
+    n.update("steady", False, 0.0)
+    n.update("steady", True, 1.0)
+    n2, _ = _notifier_with_state(path, restore_grace_s=30.0)
+    n2.update("normal", False, 10.0)  # 起動時刻の基準
+    n2.update("normal", False, 25.0)
+    assert n2.muted
+    n2.update("normal", False, 41.0)  # 猶予を過ぎても赤がない（停電中に補充された）
+    assert not n2.muted
+
+
+def test_unreadable_state_file_is_ignored(tmp_path):
+    path = tmp_path / "v.json"
+    path.write_text("{broken")
+    n, _ = _notifier_with_state(path)
+    assert not n.muted

@@ -118,6 +118,7 @@ class App:
                 output=v.output,
                 volume=v.volume,
                 schedule=v.schedule.build() if v.schedule.enabled else None,
+                state_path=v.state_file or None,
             )
         sf = config.detection.score_filter
         self.score_filter = ScoreFilter(sf.window_frames, sf.release_ratio)

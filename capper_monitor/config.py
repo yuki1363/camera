@@ -452,6 +452,7 @@ class VoiceConfig:
     volume: int = 80
     file: str = "assets/voice/refill.wav"
     command: tuple = ("pw-play", "--volume", "{volume}", "{file}")
+    state_file: str = "/var/tmp/capper-monitor-voice.json"
     schedule: VoiceScheduleConfig = field(default_factory=VoiceScheduleConfig)
 
     def validate(self) -> None:
@@ -763,6 +764,7 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
         repeat_interval_s=float(voice_raw.get("repeat_interval_s", 30.0)),
         pulse_ms=int(voice_raw.get("pulse_ms", 300)),
         volume=int(voice_raw.get("volume", 80)),
+        state_file=str(voice_raw.get("state_file", "/var/tmp/capper-monitor-voice.json")),
         file=_resolve_voice_file(voice_raw.get("file", "assets/voice/refill.wav"), base_dir),
         command=tuple(command),
         schedule=VoiceScheduleConfig(

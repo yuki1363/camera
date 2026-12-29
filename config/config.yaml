@@ -180,6 +180,7 @@ voice:
   output: bsv
   repeat_interval_s: 30   # 減少中は、この秒数ごとに1回鳴らす（音声の長さ約2.5秒より十分長くする）
   pulse_ms: 300           # BSV用のパルスの長さ。100〜1000。100ms未満は報知器が受け付けず、長すぎると繰り返し再生になる
+  state_file: /var/tmp/capper-monitor-voice.json  # リセットで止めた状態を保存する場所（再起動しても、赤が消えるまで鳴らさない）。空にすると保存しない
   volume: 80              # スピーカーの音量 0〜100（再生のたびにコマンドへ渡す。BSVの音量は本体のボリューム）
   # スピーカー用。file は設定ファイルのある場所、なければ /opt/capper-monitor 内から探す。
   # command の {file}=音声ファイル、{volume}=0.0〜1.0、{volume_pa}=0〜65536 に置き換わる。
