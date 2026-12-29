@@ -14,6 +14,7 @@
   label.field { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0; }
   input[type=time], input[type=number] { min-height: 42px; font-size: 1em; padding: 0 8px; border-radius: 6px;
         border: 1px solid #555; background: #222; color: #fff; width: 9em; }
+  textarea { width: 100%; box-sizing: border-box; font-size: 1em; padding: 8px; border-radius: 6px; border: 1px solid #555; background: #222; color: #fff; }
   input[type=checkbox] { width: 24px; height: 24px; }
   button { width: 100%; min-height: 46px; font-size: 1em; border: none; border-radius: 6px; background: #2e7d32; color: #fff; }
   button:disabled { background: #444; color: #888; }
@@ -45,9 +46,12 @@
     <label class="field"><span>夜間に鳴らす回数</span><input type="number" id="after_hours_max_plays" min="0" max="99" inputmode="numeric"></label>
   </div>
   <div class="step">
-    <p>土曜の0:00から月曜の下の時刻まで鳴らしません。</p>
-    <label class="field"><span>土日は鳴らさない</span><input type="checkbox" id="weekend_silent"></label>
-    <label class="field"><span>月曜はこの時刻から</span><input type="time" id="weekend_end"></label>
+    <p>休日（土日・祝日・下の休みの日）は、0:00から休み明けの下の時刻まで鳴らしません。</p>
+    <label class="field"><span>休日は鳴らさない</span><input type="checkbox" id="weekend_silent"></label>
+    <label class="field"><span>休み明けはこの時刻から</span><input type="time" id="weekend_end"></label>
+    <label class="field"><span>日本の祝日も休日にする</span><input type="checkbox" id="japan_holidays"></label>
+    <p>会社の休み（年末年始・お盆など）の日付を、1行に1つ、例のように入れてください。</p>
+    <textarea id="holidays" rows="5" placeholder="2027-01-04&#10;2027-08-13"></textarea>
   </div>
   <button id="save">保存（すぐ反映）</button>
   <div id="message"></div>
@@ -60,7 +64,7 @@ const $ = (id) => document.getElementById(id);
 const MODES = {
   unlimited: "日中：赤が見えている間は繰り返します",
   limited: "夜間：1回の減少につき回数を制限します",
-  silent: "休日：鳴りません",
+  silent: "休日（休み明けの朝を含む）：鳴りません",
 };
 function show(text, isError) {
   const el = $("message");
@@ -80,6 +84,8 @@ async function load() {
     $("after_hours_max_plays").value = s.after_hours_max_plays;
     $("weekend_silent").checked = s.weekend_silent;
     $("weekend_end").value = s.weekend_end;
+    $("japan_holidays").checked = s.japan_holidays;
+    $("holidays").value = s.holidays.join("\n");
   } catch (e) { show("通信できませんでした", true); }
 }
 async function refreshNow() {
@@ -101,6 +107,8 @@ $("save").addEventListener("click", async () => {
         after_hours_max_plays: parseInt($("after_hours_max_plays").value, 10),
         weekend_silent: $("weekend_silent").checked,
         weekend_end: $("weekend_end").value,
+        japan_holidays: $("japan_holidays").checked,
+        holidays: $("holidays").value.split(/[\s,]+/).filter((d) => d),
       }),
     });
     const body = await res.json();

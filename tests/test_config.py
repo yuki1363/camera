@@ -450,3 +450,16 @@ def test_unquoted_schedule_times_are_read_as_minutes():
 
     assert schedule.mode(datetime(2026, 12, 30, 16, 59)) == "unlimited"
     assert schedule.mode(datetime(2026, 12, 30, 17, 0)) == "limited"
+
+
+def test_holiday_dates_are_validated_and_normalized(tmp_path):
+    import pytest as _pytest
+    from capper_monitor.config import ConfigError, VoiceScheduleConfig
+
+    VoiceScheduleConfig(enabled=False, holidays=("2027-01-04",)).validate()
+    with _pytest.raises(ConfigError):
+        VoiceScheduleConfig(enabled=False, holidays=("2027-13-40",)).validate()
+    schedule = VoiceScheduleConfig(enabled=True, holidays=("2027-01-04",)).build()
+    from datetime import date
+
+    assert date(2027, 1, 4) in schedule.holidays and schedule.japan_holidays

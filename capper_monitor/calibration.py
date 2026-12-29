@@ -104,7 +104,11 @@ def save_calibration(
         schedule_map = data.setdefault("voice", {}).setdefault("schedule", {})
         for key, value in voice_schedule.items():
             # 17:00 は引用符なしだと YAML では整数になるので、時刻は必ず引用符つきで書く
-            schedule_map[key] = DoubleQuotedScalarString(value) if key in ("day_start", "day_end", "weekend_end") else value
+            if key in ("day_start", "day_end", "weekend_end"):
+                value = DoubleQuotedScalarString(value)
+            elif key == "holidays":
+                value = [DoubleQuotedScalarString(v) for v in value]
+            schedule_map[key] = value
 
     if color_hsv is not None:
         lower, upper = color_hsv

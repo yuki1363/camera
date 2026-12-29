@@ -481,7 +481,7 @@ def make_scheduled_voice_app(tmp_path, start):
     ManualTimer.instances = []
     yaml_text = COLOR_YAML.replace(
         "web:\n  enabled: true",
-        "voice:\n  enabled: true\n  repeat_interval_s: 30\n  schedule:\n    enabled: true\nweb:\n  enabled: true",
+        "voice:\n  enabled: true\n  repeat_interval_s: 30\n  schedule:\n    enabled: true\n    japan_holidays: false\nweb:\n  enabled: true",
     ).replace("gpio:\n  pin_factory: mock", "gpio:\n  pin_factory: mock\n  voice_output:\n    pin: 24")
     app, path = make_app(tmp_path, yaml_text)
     clock = {"now": start}
@@ -606,3 +606,23 @@ def test_schedule_web_routes(tmp_path):
     off = create_app(FrameBuffer(), WebConfig(calibration_enabled=False), commands=CommandQueue()).test_client()
     assert "無効".encode() in off.get("/schedule").data
     assert off.get("/api/schedule").status_code == 403
+
+
+def test_schedule_page_saves_holidays(tmp_path):
+    import pytest as _pytest
+    from datetime import datetime as _dt
+    from capper_monitor.calibration import CalibrationError
+
+    app, pin, clock = make_scheduled_voice_app(tmp_path, _dt(2026, 12, 30, 12, 0))
+    try:
+        args = dict(enabled=True, day_start="08:00", day_end="17:00", after_hours_max_plays=3,
+                    weekend_silent=True, weekend_end="08:40", japan_holidays=False)
+        app._handle_command("set_schedule", make_frame(), holidays=["2026-12-30", "2027-01-04"], **args)
+        assert app.voice._schedule.mode(clock["now"]) == "silent"  # 水曜を休みにした
+        reloaded = load_config(tmp_path / "config.yaml").voice.schedule
+        assert reloaded.holidays == ("2026-12-30", "2027-01-04") and reloaded.japan_holidays is False
+        assert app._handle_command("get_schedule", make_frame())["schedule"]["holidays"] == ["2026-12-30", "2027-01-04"]
+        with _pytest.raises(CalibrationError):
+            app._handle_command("set_schedule", make_frame(), holidays=["2027-02-30"], **args)
+    finally:
+        app.close() if hasattr(app, "close") else None

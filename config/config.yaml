@@ -197,7 +197,9 @@ voice:
     day_end: "17:00"
     after_hours_max_plays: 3   # day_end〜翌day_start は、1回の減少につきこの回数で止める（0なら鳴らさない）
     weekend_end: "08:40"       # 月曜のこの時刻まで鳴らさない（この時刻から日中の動きに戻る）
-    weekend_silent: true       # 土曜0:00〜月曜day_start は鳴らさない（月曜の朝、出社時刻から再開）
+    weekend_silent: true       # 休日（土日・祝日・holidays）の0:00〜休み明けの weekend_end は鳴らさない
+    japan_holidays: true       # 日本の祝日も休日にする（jpholiday が入っているとき。入っていないと判定されない）
+    holidays: []               # 会社の休み（年末年始・お盆など）。例: ["2027-01-04", "2027-08-13"]
 
 web:
   enabled: false     # スマホ監視ページを使う場合のみ true にする

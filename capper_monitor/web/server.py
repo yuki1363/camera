@@ -131,11 +131,15 @@ def create_app(frame_buffer: FrameBuffer, web_config: WebConfig, commands=None) 
     def api_schedule_set():
         body = request.get_json(silent=True) or {}
         try:
-            if not all(isinstance(body[k], bool) for k in ("enabled", "weekend_silent")):
+            if not all(isinstance(body[k], bool) for k in ("enabled", "weekend_silent", "japan_holidays")):
+                raise TypeError
+            if not isinstance(body["holidays"], list):
                 raise TypeError
             values = {
                 "enabled": body["enabled"],
                 "weekend_silent": body["weekend_silent"],
+                "japan_holidays": body["japan_holidays"],
+                "holidays": [str(d) for d in body["holidays"]],
                 "day_start": str(body["day_start"]),
                 "day_end": str(body["day_end"]),
                 "weekend_end": str(body["weekend_end"]),

@@ -547,3 +547,38 @@ def test_unreadable_state_file_is_ignored(tmp_path):
     path.write_text("{broken")
     n, _ = _notifier_with_state(path)
     assert not n.muted
+
+
+# ---- 祝日・会社の休み ----
+
+def test_manual_holidays_are_silent_and_the_morning_after_too():
+    from datetime import date
+
+    schedule = VoiceSchedule(dtime(8, 0), dtime(17, 0), 3, True, dtime(8, 40), holidays=[date(2026, 12, 30)])  # 水曜を休みに
+    assert schedule.mode(at(TUE, 16)) == "unlimited"
+    assert schedule.mode(at(TUE, 20)) == "limited"  # 前日の夜は今までどおり
+    assert schedule.mode(at(WED, 0, 0)) == "silent"
+    assert schedule.mode(at(WED, 12)) == "silent"
+    assert schedule.mode(at(THU, 8, 39)) == "silent"  # 休み明けの朝
+    assert schedule.mode(at(THU, 8, 40)) == "unlimited"
+
+
+def test_japan_holidays_use_jpholiday_when_installed():
+    import pytest as _pytest
+
+    _pytest.importorskip("jpholiday")
+    schedule = VoiceSchedule(dtime(8, 0), dtime(17, 0), 3, True, dtime(8, 40), japan_holidays=True)
+    assert schedule.mode(datetime(2027, 1, 11, 12, 0)) == "silent"  # 成人の日（月曜）
+    assert schedule.mode(datetime(2027, 1, 12, 8, 39)) == "silent"
+    assert schedule.mode(datetime(2027, 1, 12, 8, 40)) == "unlimited"
+    assert schedule.mode(datetime(2027, 1, 13, 12, 0)) == "unlimited"
+    assert VoiceSchedule(dtime(8, 0), dtime(17, 0), 3, True, japan_holidays=False).mode(
+        datetime(2027, 1, 11, 12, 0)
+    ) == "unlimited"
+
+
+def test_holidays_ignored_when_weekend_silent_is_off():
+    from datetime import date
+
+    schedule = VoiceSchedule(dtime(8, 0), dtime(17, 0), 3, False, holidays=[date(2026, 12, 30)])
+    assert schedule.mode(at(WED, 12)) == "unlimited"

@@ -15,7 +15,7 @@ import numpy as np
 
 from capper_monitor.calibration import CalibrationError, CommandQueue, save_calibration, with_threshold
 from capper_monitor.camera.factory import create_camera
-from capper_monitor.config import AppConfig, ConfigError, RoiConfig
+from capper_monitor.config import AppConfig, ConfigError, RoiConfig, _parse_dates
 from capper_monitor.detection.baseline_diff import BaselineDiffDetector
 from capper_monitor.detection.color_mask import ColorMaskDetector, learn_hsv_range
 from capper_monitor.detection.factory import (
@@ -453,6 +453,8 @@ class App:
                 "after_hours_max_plays": c.after_hours_max_plays,
                 "weekend_silent": c.weekend_silent,
                 "weekend_end": _hhmm_text(c.weekend_end),
+                "japan_holidays": c.japan_holidays,
+                "holidays": list(c.holidays),
             },
         }
 
@@ -465,6 +467,8 @@ class App:
         after_hours_max_plays: int,
         weekend_silent: bool,
         weekend_end: str,
+        japan_holidays: bool = True,
+        holidays: Optional[list] = None,
     ) -> dict:
         if self.voice is None:
             raise CalibrationError("音声が無効です（voice.enabled: false）")
@@ -477,6 +481,8 @@ class App:
                 after_hours_max_plays=int(after_hours_max_plays),
                 weekend_silent=bool(weekend_silent),
                 weekend_end=_hhmm_text(weekend_end),
+                japan_holidays=bool(japan_holidays),
+                holidays=tuple(d.isoformat() for d in _parse_dates(holidays or [], "休日")),
             )
             replace(candidate, enabled=True).validate()  # 無効のまま保存する場合も、値は検証する
         except ConfigError as exc:
@@ -492,6 +498,8 @@ class App:
                 "after_hours_max_plays": candidate.after_hours_max_plays,
                 "weekend_silent": candidate.weekend_silent,
                 "weekend_end": candidate.weekend_end,
+                "japan_holidays": candidate.japan_holidays,
+                "holidays": list(candidate.holidays),
             },
         )
         self._schedule_cfg = candidate

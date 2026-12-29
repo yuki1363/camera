@@ -396,6 +396,30 @@ def _parse_hhmm(value, name: str):
         raise ConfigError(f'{name} は "HH:MM" の形式（例: "17:00"）で指定してください: {value!r}') from None
 
 
+def _as_list(value, name: str) -> list:
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise ConfigError(f"{name} はリストで指定してください")
+    return list(value)
+
+
+def _parse_dates(values, name: str) -> tuple:
+    """["2027-01-04", ...]（YAMLが日付として読んだ値も可）→ date のタプル。"""
+    from datetime import date
+
+    result = []
+    for value in values:
+        if isinstance(value, date):
+            result.append(value)
+            continue
+        try:
+            result.append(date.fromisoformat(str(value).strip()))
+        except ValueError:
+            raise ConfigError(f'{name} は "YYYY-MM-DD" の形式（例: "2027-01-04"）で指定してください: {value!r}') from None
+    return tuple(result)
+
+
 @dataclass(frozen=True)
 class VoiceScheduleConfig:
     """時刻と曜日による、音声の鳴らし方の制限（enabled: false なら制限しない）。
@@ -409,9 +433,13 @@ class VoiceScheduleConfig:
     day_end: str = "17:00"
     after_hours_max_plays: int = 3
     weekend_silent: bool = True
-    weekend_end: str = "08:40"  # 月曜のこの時刻まで鳴らさない
+    weekend_end: str = "08:40"  # 休み明け（月曜など）のこの時刻まで鳴らさない
+    japan_holidays: bool = True  # 日本の祝日も休日にする（jpholiday が入っているとき）
+    holidays: tuple = ()  # 会社の休みなど、手で入れる休日（"YYYY-MM-DD"）
 
     def validate(self) -> None:
+        # 休日の日付は、無効のまま保存するときも検証する
+        _parse_dates(self.holidays, "voice.schedule.holidays")
         if not self.enabled:
             return
         start = _parse_hhmm(self.day_start, "voice.schedule.day_start")
@@ -431,6 +459,8 @@ class VoiceScheduleConfig:
             self.after_hours_max_plays,
             self.weekend_silent,
             _parse_hhmm(self.weekend_end, "voice.schedule.weekend_end"),
+            _parse_dates(self.holidays, "voice.schedule.holidays"),
+            self.japan_holidays,
         )
 
 
@@ -774,6 +804,11 @@ def _build_config(raw: dict, base_dir: Path) -> AppConfig:
             after_hours_max_plays=int(schedule_raw.get("after_hours_max_plays", 3)),
             weekend_silent=bool(schedule_raw.get("weekend_silent", True)),
             weekend_end=str(schedule_raw.get("weekend_end", "08:40")),
+            japan_holidays=bool(schedule_raw.get("japan_holidays", True)),
+            holidays=tuple(
+                d.isoformat()
+                for d in _parse_dates(_as_list(schedule_raw.get("holidays", []), "voice.schedule.holidays"), "voice.schedule.holidays")
+            ),
         ),
     )
 
